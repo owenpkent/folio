@@ -175,11 +175,20 @@ function offerResume(fingerprint: string, page: number): void {
   // Page operations rewrite the bytes in place and keep the fingerprint, so
   // after deleting page 2 "page 5" is what was page 6. Any in-place rewrite
   // bumps docVersion: withdraw the offer then, rather than mapping it.
-  unwatchResumeOffer = useDocumentStore.subscribe((state) => {
+  const unwatchEdits = useDocumentStore.subscribe((state) => {
     if (state.docVersion === version) return;
     withdrawResumeOffer();
     forgetOfferedPage();
   });
+  // Starting auto-scroll is reading on from here, and the notice would sit
+  // over its speed controls, where a click meant for Slower lands on the jump.
+  const unwatchAutoScroll = useViewerStore.subscribe((state) => {
+    if (state.autoScroll) withdrawResumeOffer();
+  });
+  unwatchResumeOffer = () => {
+    unwatchEdits();
+    unwatchAutoScroll();
+  };
   resumeOfferId = pushToast(
     `You left off at page ${page}.`,
     'info',
@@ -300,7 +309,7 @@ export async function loadSourceHoldingLock(
     // After the restore, never before: viewer.reset() above briefly puts the
     // viewer on page 1, and recording that would erase the page just read back.
     // An offered page stays the one to continue from until the reader moves.
-    startReadingPosition(keys, remembered?.page);
+    startReadingPosition(keys, remembered && !remembered.resumed ? remembered.page : undefined);
     return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to open document';
@@ -335,11 +344,15 @@ function restoreReadingPosition(
         : { fitMode: usable.fitMode },
     );
   }
-  if (page !== undefined) {
-    if (page > 1) viewer.goToPage(page);
-    return null;
-  }
   const remembered = usable && usable.page > 1 ? usable.page : null;
+  if (page !== undefined) {
+    viewer.goToPage(page);
+    // The post-update restart reopens at the page that was on screen. A
+    // different remembered page means an offer was still outstanding (the
+    // recorder flushes the reader's own moves before the restart): keep
+    // offering it, so Continue goes on naming the page it would open.
+    return remembered && remembered !== page ? { page: remembered, resumed: false } : null;
+  }
   if (remembered && resume) {
     viewer.goToPage(remembered);
     return { page: remembered, resumed: true };

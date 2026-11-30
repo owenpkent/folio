@@ -62,8 +62,10 @@ const remember = async (body: string, page: number) =>
 beforeEach(async () => {
   numPages = 100;
   engineFingerprint = null;
-  localStorage.clear();
+  // Close first: it flushes the last test's position, which must not land in
+  // this test's storage.
   await closeDocument();
+  localStorage.clear();
   useViewerStore.getState().reset();
   vi.useFakeTimers();
   vi.mocked(announce).mockClear();
@@ -125,10 +127,45 @@ describe('resuming a remembered page', () => {
     expect(readLastDocument()?.page).toBe(47);
     expect(capturePositionForSave().position.page).toBe(47);
     // Turning a page is the reader's answer: from then on it is where they are.
+    vi.advanceTimersByTime(1000);
     scrollTo(3);
     vi.advanceTimersByTime(500);
     expect(await pageOf('a')).toBe(3);
     expect(capturePositionForSave().position.page).toBe(3);
+  });
+
+  it('keeps the offered page when a zoom alone moves the page indicator', async () => {
+    await remember('a', 47);
+    await open('a');
+    vi.advanceTimersByTime(2000);
+    // Zoomed out until several pages fit: the midpoint lands on page 2.
+    useViewerStore.setState({ fitMode: 'custom', scale: 0.25 });
+    vi.advanceTimersByTime(100);
+    useViewerStore.getState().setCurrentPage(2);
+    vi.advanceTimersByTime(500);
+    expect(await pageOf('a')).toBe(47);
+    // A real move later still counts.
+    vi.advanceTimersByTime(2000);
+    scrollTo(4);
+    vi.advanceTimersByTime(500);
+    expect(await pageOf('a')).toBe(4);
+  });
+
+  it('names the current page in Continue as soon as an edit drops the offer', async () => {
+    const path = 'C:\\docs\\a.pdf';
+    await remember('a', 47);
+    await open('a', undefined, path);
+    expect(readLastDocument()?.page).toBe(47);
+    useDocumentStore.getState().bumpDocVersion();
+    expect(readLastDocument()?.page).toBe(1);
+    expect(capturePositionForSave().position.page).toBe(1);
+  });
+
+  it('withdraws the offer when auto-scroll starts', async () => {
+    await remember('a', 47);
+    await open('a');
+    useViewerStore.setState({ autoScroll: true });
+    expect(dismissToast).toHaveBeenCalledWith('toast-1');
   });
 
   it('withdraws the offer when an edit renumbers the pages', async () => {
@@ -177,8 +214,21 @@ describe('resuming a remembered page', () => {
     expect(pushToast).not.toHaveBeenCalled();
   });
 
-  it('lets an explicit page win over the remembered one', async () => {
+  it('lets an explicit page win, still offering a different remembered one', async () => {
+    const path = 'C:\\docs\\a.pdf';
     await remember('a', 47);
+    // The post-update restart, with an offer still outstanding before it.
+    await open('a', { page: 12 }, path);
+    expect(useViewerStore.getState().currentPage).toBe(12);
+    expect(announce).toHaveBeenCalledWith('Opened a.pdf, 100 pages, you left off at page 47');
+    expect(pushToast).toHaveBeenCalledTimes(1);
+    // Continue names the page it would open.
+    expect(readLastDocument()?.page).toBe(47);
+    expect(await pageOf('a')).toBe(47);
+  });
+
+  it('opens at an explicit page that is the remembered one without an offer', async () => {
+    await remember('a', 12);
     await open('a', { page: 12 });
     expect(useViewerStore.getState().currentPage).toBe(12);
     expect(announce).toHaveBeenCalledWith('Opened a.pdf, 100 pages');

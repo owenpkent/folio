@@ -8,6 +8,15 @@ import { isContentKey, setReadingPosition, type ReadingPosition } from './store'
 
 /** Scrolling fires currentPage on every page boundary; storage waits for a pause. */
 const DEBOUNCE_MS = 500;
+/**
+ * How long after a zoom or fit change a page-indicator change is taken for
+ * the layout settling rather than the reader moving: zoomed out until several
+ * pages fit, the viewport's midpoint lands on page 2 with the scroll still at
+ * the top. Generous, because the relayout runs over a few frames.
+ */
+const LAYOUT_SETTLE_MS = 1000;
+/** When the zoom or fit last changed (any scale, fit modes' included). */
+let layoutChangedAt = Number.NEGATIVE_INFINITY;
 
 /**
  * The document whose position is being recorded. Null whenever nothing should
@@ -36,18 +45,25 @@ let installed = false;
 function install(): void {
   if (installed) return;
   installed = true;
-  let { currentPage, fitMode, scale } = useViewerStore.getState();
+  let { currentPage, fitMode, scale, pendingScrollPage } = useViewerStore.getState();
   useViewerStore.subscribe((state) => {
     // In a fit mode the scale is derived from the window and changes on every
     // resize; only a hand-picked zoom is the reader's own to remember.
     const pageMoved = state.currentPage !== currentPage;
+    if (active && (state.fitMode !== fitMode || state.scale !== scale))
+      layoutChangedAt = Date.now();
+    // A jump (goToPage sets a new pending scroll alongside the page) is always
+    // the reader's doing; an indicator change right after a zoom is the layout's.
+    const jumped =
+      state.pendingScrollPage !== null && state.pendingScrollPage !== pendingScrollPage;
+    const readerMoved = pageMoved && (jumped || Date.now() - layoutChangedAt >= LAYOUT_SETTLE_MS);
     const changed =
       pageMoved ||
       state.fitMode !== fitMode ||
       (state.fitMode === 'custom' && state.scale !== scale);
-    ({ currentPage, fitMode, scale } = state);
+    ({ currentPage, fitMode, scale, pendingScrollPage } = state);
     if (!changed || !active) return;
-    if (pageMoved) offered = null;
+    if (readerMoved) offered = null;
     pending = true;
     clearTimeout(timer);
     timer = setTimeout(flushReadingPosition, DEBOUNCE_MS);
@@ -89,6 +105,7 @@ export function startReadingPosition(keys: PositionKeys, offeredPage?: number): 
   session += 1;
   active = isContentKey(keys.fingerprint) ? keys : null;
   offered = active && offeredPage !== undefined ? offeredPage : null;
+  layoutChangedAt = Number.NEGATIVE_INFINITY;
   install();
   // Opening is enough to make this the document to continue, scrolled or not.
   // Only the note: the position itself was just read from storage.
@@ -108,7 +125,15 @@ export function stopReadingPosition(): void {
  * moved before it), so stop recording it in place of the current page.
  */
 export function forgetOfferedPage(): void {
+  if (offered === null) return;
   offered = null;
+  // Now, not on the next page turn: a save that follows records where the
+  // reader is, and Continue must name that same page, not the stale offer.
+  if (active) {
+    clearTimeout(timer);
+    pending = false;
+    record(active);
+  }
 }
 
 /**
