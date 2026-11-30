@@ -6,7 +6,7 @@ import { announce } from '@/a11y/announcer';
 // The toast store only, not the components barrel: that also exports Button,
 // ToastHost, and the rest of the UI kit, which this low-level orchestration
 // module has no business importing (same rule as the feature imports below).
-import { pushToast } from '@/components/common/toastStore';
+import { pushToast, useToastStore } from '@/components/common/toastStore';
 import { useAnnotationStore } from '@/features/annotations';
 // Store only, not the feature barrel: that also exports CombineModal, which
 // pulls in UI modules this low-level orchestration module has no business
@@ -22,6 +22,7 @@ import { useOcrStore } from '@/features/ocr';
 // in UI modules this low-level orchestration module has no business importing.
 import { usePageOpsStore } from '@/features/pageops/store';
 import { usePlacementStore } from '@/features/placement/store';
+import { useRecentDocumentsStore } from '@/features/recentFiles/store';
 import {
   findPosition,
   positionKeys,
@@ -47,6 +48,7 @@ import {
   withDocumentMutation,
 } from './documentMutationStore';
 import { useDocumentStore } from './documentStore';
+import { focusViewer } from './viewerElement';
 import { useViewerStore } from './viewerStore';
 
 /**
@@ -110,13 +112,31 @@ export async function openDroppedPdfs(sources: BytesDocumentSource[]): Promise<v
  * on a refusal it still holds the previously open document.
  */
 export async function loadSource(source: DocumentSource, options?: LoadOptions): Promise<boolean> {
-  return withDocumentMutation(
+  return (await tryLoadSource(source, options)) === 'opened';
+}
+
+/**
+ * Whether a load opened the document, failed on it, or never ran because
+ * another change held the document lock.
+ */
+export type LoadResult = 'opened' | 'failed' | 'busy';
+
+/**
+ * {@link loadSource}, telling a refused load apart from a failed one. A caller
+ * that prunes a file it could not open (the recent-files list) must not prune
+ * one that was simply not tried: the reader can retry it in a moment.
+ */
+export async function tryLoadSource(
+  source: DocumentSource,
+  options?: LoadOptions,
+): Promise<LoadResult> {
+  return withDocumentMutation<LoadResult>(
     { owner: 'document', scope: 'pages' },
-    () => loadSourceHoldingLock(source, options),
+    async () => ((await loadSourceHoldingLock(source, options)) ? 'opened' : 'failed'),
     () => {
       pushToast(DOCUMENT_MUTATION_BUSY_TITLE, 'info');
       announce(DOCUMENT_MUTATION_BUSY_TITLE, true);
-      return false;
+      return 'busy';
     },
   );
 }
@@ -128,6 +148,66 @@ export interface LoadOptions {
    * scroll, which that resume is itself reproducing.
    */
   page?: number;
+  /**
+   * Go straight back to the remembered page. Without it a remembered page is
+   * offered instead ("You left off at page N", with a button), and the
+   * document opens at the top. Only the start screen's Continue sets it: its
+   * button already names the page, so clicking it is the answer.
+   */
+  resume?: boolean;
+}
+
+/** The open "You left off at page N" offer, so a new open or a close can withdraw it. */
+let resumeOfferId: string | null = null;
+/** Stops watching for an edit that would renumber the offered page. */
+let unwatchResumeOffer: (() => void) | null = null;
+
+function withdrawResumeOffer(): void {
+  unwatchResumeOffer?.();
+  unwatchResumeOffer = null;
+  if (resumeOfferId) useToastStore.getState().dismiss(resumeOfferId);
+  resumeOfferId = null;
+}
+
+function offerResume(fingerprint: string, page: number): void {
+  const version = useDocumentStore.getState().docVersion;
+  // Page operations rewrite the bytes in place and keep the fingerprint, so
+  // after deleting page 2 "page 5" is what was page 6. Any in-place rewrite
+  // bumps docVersion: withdraw the offer then, rather than mapping it. (The
+  // recorder forgets the offered page itself.)
+  const unwatchEdits = useDocumentStore.subscribe((state) => {
+    if (state.docVersion !== version) withdrawResumeOffer();
+  });
+  // Starting auto-scroll is reading on from here, and the notice would sit
+  // over its speed controls, where a click meant for Slower lands on the jump.
+  const unwatchAutoScroll = useViewerStore.subscribe((state) => {
+    if (state.autoScroll) withdrawResumeOffer();
+  });
+  unwatchResumeOffer = () => {
+    unwatchEdits();
+    unwatchAutoScroll();
+  };
+  resumeOfferId = pushToast(
+    `You left off at page ${page}.`,
+    'info',
+    {
+      label: `Go to page ${page}`,
+      onClick: () => {
+        withdrawResumeOffer();
+        // The offer is withdrawn on every open, close and edit, so this is belt
+        // and braces: never jump a different document (or a renumbered one).
+        const doc = useDocumentStore.getState();
+        if (doc.status !== 'ready' || doc.info?.fingerprint !== fingerprint) return;
+        if (doc.docVersion !== version) return;
+        useViewerStore.getState().goToPage(page);
+        // The toast's button, which had focus, is about to go: put the keyboard
+        // back on the viewer so the arrow keys keep scrolling.
+        focusViewer();
+        announce(`Page ${page}`);
+      },
+    },
+    { sticky: true },
+  );
 }
 
 /**
@@ -150,6 +230,7 @@ export async function loadSourceHoldingLock(
   // First, so the outgoing document's last page is written under its own key
   // rather than lost, or filed under the new document's once that is loaded.
   stopReadingPosition();
+  withdrawResumeOffer();
   const engine = getEngine();
   const doc = useDocumentStore.getState();
   const viewer = useViewerStore.getState();
@@ -173,18 +254,18 @@ export async function loadSourceHoldingLock(
     const [metadata, outline] = await Promise.all([engine.getMetadata(), engine.getOutline()]);
 
     doc.setLoaded(info, metadata, outline);
-    doc.setSourcePath(source.kind === 'bytes' ? (source.path ?? null) : null);
+    const sourcePath = source.kind === 'bytes' ? (source.path ?? null) : null;
+    doc.setSourcePath(sourcePath);
+    // Only once the document has parsed: a file that fails to load is not one
+    // to offer again. The store ignores paths it would not reopen.
+    if (sourcePath) useRecentDocumentsStore.getState().remember(sourcePath);
     // Page sizes are per document; a stale estimate would lay the new one out
     // at the old one's page size until each page measured itself.
     resetPageSizes();
     viewer.reset();
     viewer.setNumPages(info.numPages);
-    const keys = await positionKeys(
-      info.fingerprint,
-      legacyKey,
-      source.kind === 'bytes' ? (source.path ?? null) : null,
-    );
-    const resumedAt = restoreReadingPosition(keys, info.numPages, options);
+    const keys = await positionKeys(info.fingerprint, legacyKey, sourcePath);
+    const remembered = restoreReadingPosition(keys, info.numPages, options);
     useAnnotationStore.getState().loadForDocument(info.fingerprint);
     useSignatureStore.getState().loadForDocument(info.fingerprint);
     useEditStore.getState().loadForDocument(info.fingerprint);
@@ -216,11 +297,17 @@ export async function loadSourceHoldingLock(
     });
     announce(
       `Opened ${info.name}, ${info.numPages} page${info.numPages === 1 ? '' : 's'}` +
-        (resumedAt ? `, resumed at page ${resumedAt}` : ''),
+        (remembered
+          ? remembered.resumed
+            ? `, resumed at page ${remembered.page}`
+            : `, you left off at page ${remembered.page}`
+          : ''),
     );
+    if (remembered && !remembered.resumed) offerResume(info.fingerprint, remembered.page);
     // After the restore, never before: viewer.reset() above briefly puts the
     // viewer on page 1, and recording that would erase the page just read back.
-    startReadingPosition(keys);
+    // An offered page stays the one to continue from until the reader moves.
+    startReadingPosition(keys, remembered && !remembered.resumed ? remembered.page : undefined);
     return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to open document';
@@ -232,14 +319,14 @@ export async function loadSourceHoldingLock(
 
 /**
  * Jump to the page an explicit request or the reader's last visit names, and
- * return the page only when it was the remembered one (the caller announces
- * and toasts that case; an explicit page needs neither).
+ * report the remembered page, and whether it was jumped to (`resume`) or is
+ * to be offered. An explicit page returns null: it needs no announcing.
  */
 function restoreReadingPosition(
   keys: PositionKeys,
   numPages: number,
-  { page }: LoadOptions,
-): number | null {
+  { page, resume = false }: LoadOptions,
+): { page: number; resumed: boolean } | null {
   const viewer = useViewerStore.getState();
   const usable = findPosition(keys, numPages);
   if (usable) {
@@ -255,13 +342,24 @@ function restoreReadingPosition(
         : { fitMode: usable.fitMode },
     );
   }
+  const remembered = usable && usable.page > 1 ? usable.page : null;
   if (page !== undefined) {
-    if (page > 1) viewer.goToPage(page);
-    return null;
+    viewer.goToPage(page);
+    // The post-update restart reopens at the page that was on screen. A
+    // different remembered page means an offer was still outstanding (the
+    // recorder flushes the reader's own moves before the restart): keep
+    // offering it, so Continue goes on naming the page it would open.
+    return remembered && remembered !== page ? { page: remembered, resumed: false } : null;
   }
-  if (!usable || usable.page <= 1) return null;
-  viewer.goToPage(usable.page);
-  return usable.page;
+  if (remembered && resume) {
+    viewer.goToPage(remembered);
+    return { page: remembered, resumed: true };
+  }
+  // Opening at the top means the top: reopening the document already on
+  // screen keeps the scroller's offset otherwise, page box saying 1 while
+  // page 1 sits half above the window.
+  viewer.goToPage(1);
+  return remembered ? { page: remembered, resumed: false } : null;
 }
 
 /**
@@ -281,6 +379,7 @@ export async function closeDocument(): Promise<void> {
     async () => {
       // Before the reset below, which would put the viewer back on page 1.
       stopReadingPosition();
+      withdrawResumeOffer();
       await getEngine().closeDocument();
       resetPageSizes();
       useDocumentStore.getState().reset();

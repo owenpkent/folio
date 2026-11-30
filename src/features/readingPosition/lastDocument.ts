@@ -56,10 +56,23 @@ export function readLastDocument(): LastDocument | null {
   }
 }
 
+const clearListeners = new Set<() => void>();
+
+/**
+ * Hear about {@link clearLastDocument}, so a mounted start screen stops
+ * offering a note that a File-menu reopen just found broken.
+ * @returns Unsubscribe.
+ */
+export function onLastDocumentCleared(listener: () => void): () => void {
+  clearListeners.add(listener);
+  return () => clearListeners.delete(listener);
+}
+
 export function clearLastDocument(): void {
   try {
     localStorage.removeItem(KEY);
   } catch {
     // Nothing to do.
   }
+  clearListeners.forEach((listener) => listener());
 }
