@@ -4,8 +4,13 @@ import { announce } from '@/a11y/announcer';
 import { commandRegistry } from '@/commands';
 import { Button, pushToast } from '@/components/common';
 import { describeUnreadable, isTauri, readFileBatch } from '@/core/document/openDocument';
-import { openPath } from '@/features/fileopen/openFromLaunch';
-import { clearLastDocument, readLastDocument } from '@/features/readingPosition';
+import { openRecentDocument } from '@/features/fileopen/openRecent';
+import { readLastDocument } from '@/features/readingPosition';
+import {
+  describeRecent,
+  isSameDocumentPath,
+  useRecentDocumentsStore,
+} from '@/features/recentFiles';
 import { openDocumentViaPicker, openDroppedPdfs } from '@/state/actions';
 import { useDocumentStore } from '@/state/documentStore';
 
@@ -22,15 +27,19 @@ export function EmptyState() {
   // this screen. Desktop only, because the note is a path to reopen from disk.
   const [last, setLast] = useState(() => (isTauri() ? readLastDocument() : null));
 
+  // Live, so a file that fails to open drops out of the list at once.
+  const recentPaths = useRecentDocumentsStore((st) => st.paths);
+  // Continue already offers the last document; the list is the ones before it.
+  const recents = isTauri()
+    ? recentPaths
+        .filter((path) => !last || !isSameDocumentPath(path, last.path))
+        .map(describeRecent)
+    : [];
+
   const onContinue = async () => {
     if (!last) return;
-    // openPath reports a failure the way every other open does (a toast), and
-    // the remembered position is applied by the load itself. A file that no
-    // longer opens is not worth offering again.
-    if (!(await openPath(last.path))) {
-      clearLastDocument();
-      setLast(null);
-    }
+    // The remembered position is applied by the load itself.
+    if (!(await openRecentDocument(last.path))) setLast(null);
   };
 
   const onDrop = async (e: DragEvent<HTMLDivElement>) => {
@@ -98,6 +107,28 @@ export function EmptyState() {
             <Button variant={last ? 'ghost' : 'primary'} onClick={() => openDocumentViaPicker()}>
               Open document…
             </Button>
+            {recents.length > 0 && (
+              <nav className="folio-empty__recent" aria-labelledby="folio-empty-recent-heading">
+                <h2 id="folio-empty-recent-heading" className="folio-empty__recent-heading">
+                  Recent
+                </h2>
+                <ul className="folio-empty__recent-list">
+                  {recents.map((recent) => (
+                    <li key={recent.path}>
+                      <button
+                        type="button"
+                        className="folio-empty__recent-item"
+                        title={recent.path}
+                        onClick={() => void openRecentDocument(recent.path)}
+                      >
+                        <span className="folio-empty__recent-name">{recent.name}</span>
+                        <span className="folio-empty__recent-folder">{recent.folder}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </nav>
+            )}
             <p className="folio-empty__hint">
               Drag a PDF here, or press <kbd>Ctrl/Cmd&nbsp;+&nbsp;O</kbd>
             </p>

@@ -1382,6 +1382,61 @@ kbd {
   font-size: 1.125rem;
   white-space: normal;
 }
+.folio-empty__recent {
+  width: min(90vw, 480px);
+  margin-top: 4px;
+  text-align: left;
+}
+.folio-empty__recent-heading {
+  margin: 0 0 6px;
+  padding: 0 12px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--folio-text-muted);
+}
+.folio-empty__recent-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.folio-empty__recent-item {
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.folio-empty__recent-item:hover {
+  background: var(--folio-surface-hover);
+}
+.folio-empty__recent-item:focus-visible {
+  outline: 2px solid var(--folio-accent);
+  outline-offset: 1px;
+}
+.folio-empty__recent-name,
+.folio-empty__recent-folder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.folio-empty__recent-folder {
+  font-size: 0.75rem;
+  color: var(--folio-text-muted);
+}
 .folio-empty__default {
   margin-top: 4px;
   font-size: 0.8125rem;

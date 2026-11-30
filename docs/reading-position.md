@@ -27,6 +27,7 @@ The real need was resuming reading, not editing the outline.
   - If another entry does share an `id` or `path`, the own entry is kept as a reset marker (page 1, default zoom) instead of deleted. A lookup that lands on a marker resumes nothing, and because the marker is newer it also stops the fallback keys from resuming the other entry.
   - Everything read back is validated, because localStorage is not a trust boundary.
 - `folio.lastDocument` holds one note `{ path, name, page }` for the Continue button. Its path is checked with the same `isResumablePath` rule as resume-after-update: an absolute local `.pdf` path, never UNC.
+- The recent-files list is separate: `folio.recentDocuments` in `src/features/recentFiles/` holds `{ v: 1, paths }`, at most 8 paths, newest first, under the same `isResumablePath` rule. A path that fails to open leaves both it and `folio.lastDocument`.
 - Saving in Folio changes the file's hash, so after a successful save the position is also recorded under the hash of the bytes that were written. The position is captured with the exported bytes, under the mutation lock, because the write can finish after another document has been opened. The rest of the session is recorded under the new hash only if the saved document is still the open one.
 
 ## How viewers key "last position"

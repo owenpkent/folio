@@ -11,6 +11,7 @@ import { useContributionStore } from '@/plugins';
 import { isTauri } from '@/core/document/openDocument';
 import { originalDocumentUrl } from '@/core/document/openFromQuery';
 import { ocrAvailable } from '@/features/ocr';
+import { describeRecent, useRecentDocumentsStore } from '@/features/recentFiles';
 import { useDocumentMutationStore } from '@/state/documentMutationStore';
 import { useDocumentStore } from '@/state/documentStore';
 import { useViewerStore } from '@/state/viewerStore';
@@ -164,6 +165,8 @@ export function MenuBar() {
   // Same again for the cross-feature mutation lock, which File's and Edit's
   // rows now follow through their commands' guards.
   useDocumentMutationStore((s) => s.active.length);
+  // The File menu lists recent files, so it re-renders when the list changes.
+  const recentPaths = useRecentDocumentsStore((s) => s.paths);
   const isMobile = useMediaQuery(NARROW_VIEWPORT_QUERY);
 
   // A row backed by a command that requires an open document, e.g. Save. The
@@ -247,6 +250,29 @@ export function MenuBar() {
   // checks below do.
   const canDownloadOriginal = !isTauri() && hasDoc && originalDocumentUrl() !== null;
 
+  // Desktop only: the list holds paths to reopen from disk. Each row is named
+  // by its file, plus its folder when two recent files share a name.
+  const recentEntries: MenuEntryDef[] =
+    isTauri() && recentPaths.length > 0
+      ? [
+          sep('file-sep-recent'),
+          ...recentPaths.map((path, i): MenuItemDef => {
+            const recent = describeRecent(path);
+            const clash = recentPaths.some(
+              (other, j) => j !== i && describeRecent(other).name === recent.name,
+            );
+            return {
+              kind: 'item',
+              id: `file.openRecent:${i}`,
+              label: clash && recent.folder ? `${recent.name} (${recent.folder})` : recent.name,
+              disabled: !commandEnabled('file.openRecent'),
+              onSelect: () => void commandRegistry.execute('file.openRecent', { args: { path } }),
+            };
+          }),
+          freeItem('file.clearRecent', 'Clear recent files'),
+        ]
+      : [];
+
   const menus: TopMenuDef[] = [
     {
       id: 'file',
@@ -265,6 +291,7 @@ export function MenuBar() {
           : []),
         sep('file-sep-2'),
         docItem('file.print', 'Print…', 'print'),
+        ...recentEntries,
       ],
     },
     {

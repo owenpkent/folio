@@ -22,6 +22,7 @@ import { useOcrStore } from '@/features/ocr';
 // in UI modules this low-level orchestration module has no business importing.
 import { usePageOpsStore } from '@/features/pageops/store';
 import { usePlacementStore } from '@/features/placement/store';
+import { useRecentDocumentsStore } from '@/features/recentFiles/store';
 import {
   findPosition,
   positionKeys,
@@ -173,17 +174,17 @@ export async function loadSourceHoldingLock(
     const [metadata, outline] = await Promise.all([engine.getMetadata(), engine.getOutline()]);
 
     doc.setLoaded(info, metadata, outline);
-    doc.setSourcePath(source.kind === 'bytes' ? (source.path ?? null) : null);
+    const sourcePath = source.kind === 'bytes' ? (source.path ?? null) : null;
+    doc.setSourcePath(sourcePath);
+    // Only once the document has parsed: a file that fails to load is not one
+    // to offer again. The store ignores paths it would not reopen.
+    if (sourcePath) useRecentDocumentsStore.getState().remember(sourcePath);
     // Page sizes are per document; a stale estimate would lay the new one out
     // at the old one's page size until each page measured itself.
     resetPageSizes();
     viewer.reset();
     viewer.setNumPages(info.numPages);
-    const keys = await positionKeys(
-      info.fingerprint,
-      legacyKey,
-      source.kind === 'bytes' ? (source.path ?? null) : null,
-    );
+    const keys = await positionKeys(info.fingerprint, legacyKey, sourcePath);
     const resumedAt = restoreReadingPosition(keys, info.numPages, options);
     useAnnotationStore.getState().loadForDocument(info.fingerprint);
     useSignatureStore.getState().loadForDocument(info.fingerprint);
