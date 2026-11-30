@@ -111,13 +111,31 @@ export async function openDroppedPdfs(sources: BytesDocumentSource[]): Promise<v
  * on a refusal it still holds the previously open document.
  */
 export async function loadSource(source: DocumentSource, options?: LoadOptions): Promise<boolean> {
-  return withDocumentMutation(
+  return (await tryLoadSource(source, options)) === 'opened';
+}
+
+/**
+ * Whether a load opened the document, failed on it, or never ran because
+ * another change held the document lock.
+ */
+export type LoadResult = 'opened' | 'failed' | 'busy';
+
+/**
+ * {@link loadSource}, telling a refused load apart from a failed one. A caller
+ * that prunes a file it could not open (the recent-files list) must not prune
+ * one that was simply not tried: the reader can retry it in a moment.
+ */
+export async function tryLoadSource(
+  source: DocumentSource,
+  options?: LoadOptions,
+): Promise<LoadResult> {
+  return withDocumentMutation<LoadResult>(
     { owner: 'document', scope: 'pages' },
-    () => loadSourceHoldingLock(source, options),
+    async () => ((await loadSourceHoldingLock(source, options)) ? 'opened' : 'failed'),
     () => {
       pushToast(DOCUMENT_MUTATION_BUSY_TITLE, 'info');
       announce(DOCUMENT_MUTATION_BUSY_TITLE, true);
-      return false;
+      return 'busy';
     },
   );
 }

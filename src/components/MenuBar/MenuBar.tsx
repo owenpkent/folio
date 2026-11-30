@@ -11,7 +11,7 @@ import { useContributionStore } from '@/plugins';
 import { isTauri } from '@/core/document/openDocument';
 import { originalDocumentUrl } from '@/core/document/openFromQuery';
 import { ocrAvailable } from '@/features/ocr';
-import { describeRecent, useRecentDocumentsStore } from '@/features/recentFiles';
+import { recentLabels, useRecentDocumentsStore } from '@/features/recentFiles';
 import { useDocumentMutationStore } from '@/state/documentMutationStore';
 import { useDocumentStore } from '@/state/documentStore';
 import { useViewerStore } from '@/state/viewerStore';
@@ -251,20 +251,18 @@ export function MenuBar() {
   const canDownloadOriginal = !isTauri() && hasDoc && originalDocumentUrl() !== null;
 
   // Desktop only: the list holds paths to reopen from disk. Each row is named
-  // by its file, plus its folder when two recent files share a name.
+  // by its file, plus as many trailing folders as it takes to tell it apart
+  // from a recent file with the same name.
+  const recentNames = recentLabels(recentPaths);
   const recentEntries: MenuEntryDef[] =
     isTauri() && recentPaths.length > 0
       ? [
           sep('file-sep-recent'),
           ...recentPaths.map((path, i): MenuItemDef => {
-            const recent = describeRecent(path);
-            const clash = recentPaths.some(
-              (other, j) => j !== i && describeRecent(other).name === recent.name,
-            );
             return {
               kind: 'item',
               id: `file.openRecent:${i}`,
-              label: clash && recent.folder ? `${recent.name} (${recent.folder})` : recent.name,
+              label: recentNames[i] ?? path,
               disabled: !commandEnabled('file.openRecent'),
               onSelect: () => void commandRegistry.execute('file.openRecent', { args: { path } }),
             };

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   describeRecent,
   MAX_RECENT_DOCUMENTS,
+  recentLabels,
   reloadRecentDocuments,
   useRecentDocumentsStore,
 } from './store';
@@ -82,5 +83,36 @@ describe('recent documents', () => {
       folder: 'C:\\docs\\tax',
     });
     expect(describeRecent('/home/u/a.pdf').folder).toBe('/home/u');
+  });
+
+  it('keeps a backslash in a POSIX file name', () => {
+    expect(describeRecent('/docs/2025\\tax.pdf')).toMatchObject({
+      name: '2025\\tax.pdf',
+      folder: '/docs',
+    });
+    expect(describeRecent('/docs/2025/tax.pdf')).toMatchObject({
+      name: 'tax.pdf',
+      folder: '/docs/2025',
+    });
+    expect(recentLabels(['/docs/2025\\tax.pdf', '/docs/2025/tax.pdf'])).toEqual([
+      '2025\\tax.pdf',
+      'tax.pdf',
+    ]);
+  });
+
+  it('labels same-named files by the fewest folders that tell them apart', () => {
+    expect(
+      recentLabels([
+        'C:\\a\\x\\2025\\invoice.pdf',
+        'C:\\a\\y\\2025\\invoice.pdf',
+        'C:\\a\\x\\2026\\invoice.pdf',
+        'C:\\a\\report.pdf',
+      ]),
+    ).toEqual([
+      'invoice.pdf (x\\2025)',
+      'invoice.pdf (y\\2025)',
+      'invoice.pdf (2026)',
+      'report.pdf',
+    ]);
   });
 });

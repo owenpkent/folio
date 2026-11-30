@@ -1,11 +1,11 @@
-import { useState, type DragEvent } from 'react';
+import { useEffect, useState, type DragEvent } from 'react';
 
 import { announce } from '@/a11y/announcer';
 import { commandRegistry } from '@/commands';
 import { Button, pushToast } from '@/components/common';
 import { describeUnreadable, isTauri, readFileBatch } from '@/core/document/openDocument';
 import { openRecentDocument } from '@/features/fileopen/openRecent';
-import { readLastDocument } from '@/features/readingPosition';
+import { onLastDocumentCleared, readLastDocument } from '@/features/readingPosition';
 import {
   describeRecent,
   isSameDocumentPath,
@@ -27,6 +27,9 @@ export function EmptyState() {
   // this screen. Desktop only, because the note is a path to reopen from disk.
   const [last, setLast] = useState(() => (isTauri() ? readLastDocument() : null));
 
+  // Cleared from anywhere (a File-menu reopen of the same file that failed):
+  // stop offering it here too.
+  useEffect(() => onLastDocumentCleared(() => setLast(null)), []);
   // Live, so a file that fails to open drops out of the list at once.
   const recentPaths = useRecentDocumentsStore((st) => st.paths);
   // Continue already offers the last document; the list is the ones before it.

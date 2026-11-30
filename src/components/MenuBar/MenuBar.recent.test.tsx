@@ -67,13 +67,14 @@ describe('MenuBar recent files', () => {
     expect(openRecent).toHaveBeenCalledWith({ args: { path: 'C:\\docs\\a.pdf' } });
   });
 
-  it('names a recent file by its folder too when another shares its name', () => {
-    useRecentDocumentsStore.getState().remember('C:\\2025\\invoice.pdf');
-    useRecentDocumentsStore.getState().remember('C:\\2026\\invoice.pdf');
+  it('names a recent file by the folder that tells it apart from a same-named one', () => {
+    const shared = 'C:\\Users\\someone\\Documents\\Accounts\\Invoices';
+    useRecentDocumentsStore.getState().remember(`${shared}\\2025\\invoice.pdf`);
+    useRecentDocumentsStore.getState().remember(`${shared}\\2026\\invoice.pdf`);
     render(<MenuBar />);
     const menu = fileMenu();
-    expect(within(menu).getByRole('menuitem', { name: 'invoice.pdf (C:\\2026)' })).toBeEnabled();
-    expect(within(menu).getByRole('menuitem', { name: 'invoice.pdf (C:\\2025)' })).toBeEnabled();
+    expect(within(menu).getByRole('menuitem', { name: 'invoice.pdf (2026)' })).toBeEnabled();
+    expect(within(menu).getByRole('menuitem', { name: 'invoice.pdf (2025)' })).toBeEnabled();
   });
 
   it('clears the list from the menu', () => {

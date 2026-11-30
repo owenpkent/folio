@@ -38,9 +38,49 @@ function samePath(a: string, b: string): boolean {
   return norm(a) === norm(b);
 }
 
+/**
+ * A path's segments. Only a drive-qualified Windows path splits on both
+ * slashes: on POSIX a backslash is an ordinary character in a file name.
+ */
+function segments(path: string): { parts: string[]; sep: string } {
+  return /^[a-z]:[\\/]/i.test(path)
+    ? { parts: path.split(/[\\/]/), sep: '\\' }
+    : { parts: path.split('/'), sep: '/' };
+}
+
 export function describeRecent(path: string): RecentDocument {
-  const cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
-  return { path, name: path.slice(cut + 1), folder: path.slice(0, Math.max(cut, 0)) };
+  const { parts, sep } = segments(path);
+  const name = parts[parts.length - 1] ?? path;
+  return { path, name, folder: parts.slice(0, -1).join(sep) || sep };
+}
+
+/**
+ * Short menu labels for a list of paths: the file name, and for files that
+ * share a name, the fewest trailing folders that tell them apart, so
+ * `C:\long\shared\2025\invoice.pdf` and `...\2026\invoice.pdf` read as
+ * `invoice.pdf (2025)` and `invoice.pdf (2026)`.
+ */
+export function recentLabels(paths: string[]): string[] {
+  const split = paths.map((path) => {
+    const { parts, sep } = segments(path);
+    return { name: parts[parts.length - 1] ?? path, folders: parts.slice(0, -1), sep };
+  });
+  return split.map((entry, i) => {
+    const rivals = split.filter(
+      (other, j) => j !== i && other.name.toLowerCase() === entry.name.toLowerCase(),
+    );
+    if (rivals.length === 0) return entry.name;
+    const tail = (folders: string[], n: number) => folders.slice(-n).join('/').toLowerCase();
+    let n = 1;
+    while (
+      n < entry.folders.length &&
+      rivals.some((other) => tail(other.folders, n) === tail(entry.folders, n))
+    ) {
+      n += 1;
+    }
+    const suffix = entry.folders.slice(-n).join(entry.sep);
+    return suffix ? `${entry.name} (${suffix})` : entry.name;
+  });
 }
 
 function sanitize(raw: unknown): string[] {

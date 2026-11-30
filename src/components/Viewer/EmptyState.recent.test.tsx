@@ -43,7 +43,7 @@ describe('EmptyState recent files', () => {
 
   it('opens a recent file when clicked', async () => {
     useRecentDocumentsStore.getState().remember('/home/u/a.pdf');
-    openPath.mockResolvedValue(true);
+    openPath.mockResolvedValue('opened');
     render(<EmptyState />);
     fireEvent.click(within(recentList()).getByRole('button', { name: /a\.pdf/ }));
     await waitFor(() => expect(openPath).toHaveBeenCalledWith('/home/u/a.pdf', { resume: false }));
@@ -53,13 +53,24 @@ describe('EmptyState recent files', () => {
   it('drops a file that no longer opens', async () => {
     useRecentDocumentsStore.getState().remember('/home/u/a.pdf');
     useRecentDocumentsStore.getState().remember('/home/u/b.pdf');
-    openPath.mockResolvedValue(false);
+    openPath.mockResolvedValue('failed');
     render(<EmptyState />);
     fireEvent.click(within(recentList()).getByRole('button', { name: /a\.pdf/ }));
     await waitFor(() =>
       expect(within(recentList()).queryByRole('button', { name: /a\.pdf/ })).toBeNull(),
     );
     expect(useRecentDocumentsStore.getState().paths).toEqual(['/home/u/b.pdf']);
+  });
+
+  it('keeps a file that was not tried because another open held the document', async () => {
+    useRecentDocumentsStore.getState().remember('/home/u/a.pdf');
+    useRecentDocumentsStore.getState().remember('/home/u/b.pdf');
+    openPath.mockResolvedValue('busy');
+    render(<EmptyState />);
+    fireEvent.click(within(recentList()).getByRole('button', { name: /a\.pdf/ }));
+    await waitFor(() => expect(openPath).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(useRecentDocumentsStore.getState().paths).toEqual(['/home/u/b.pdf', '/home/u/a.pdf']);
   });
 
   it('shows no list in the browser build', () => {
