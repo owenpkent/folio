@@ -1,5 +1,6 @@
 import { contentKey } from '@/core/document/contentKey';
 import { useDocumentStore } from '@/state/documentStore';
+import { getViewerElement } from '@/state/viewerElement';
 import { useViewerStore } from '@/state/viewerStore';
 
 import { pathAlias, type PositionKeys } from './aliases';
@@ -8,15 +9,18 @@ import { isContentKey, setReadingPosition, type ReadingPosition } from './store'
 
 /** Scrolling fires currentPage on every page boundary; storage waits for a pause. */
 const DEBOUNCE_MS = 500;
+/** Keys that scroll the viewer (the browser's own, or Folio's page commands). */
+const SCROLL_KEYS = new Set(['PageUp', 'PageDown', ' ', 'ArrowUp', 'ArrowDown', 'Home', 'End']);
 /**
- * How long after a zoom or fit change a page-indicator change is taken for
- * the layout settling rather than the reader moving: zoomed out until several
- * pages fit, the viewport's midpoint lands on page 2 with the scroll still at
- * the top. Generous, because the relayout runs over a few frames.
+ * Whether the reader has scrolled by hand (wheel, touch, a drag, the scroll
+ * keys) since recording started or the zoom or fit last changed. The page
+ * indicator also moves on its own: zoomed out until several pages fit, the
+ * viewport's midpoint lands on page 2 with the scroll still at the top, and
+ * that happens on opening at a saved low zoom as much as on zooming. Only a
+ * page change the reader caused answers the offer, and no timing rule can
+ * tell the two apart (a scroll straight after a zoom is still the reader's).
  */
-const LAYOUT_SETTLE_MS = 1000;
-/** When the zoom or fit last changed (any scale, fit modes' included). */
-let layoutChangedAt = Number.NEGATIVE_INFINITY;
+let readerInput = false;
 
 /**
  * The document whose position is being recorded. Null whenever nothing should
@@ -42,31 +46,66 @@ let offered: number | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let installed = false;
 
+function inViewer(target: EventTarget | null): boolean {
+  const viewer = getViewerElement();
+  return !!viewer && target instanceof Node && viewer.contains(target);
+}
+
+function onPointerInput(e: Event): void {
+  // Ctrl+wheel and a trackpad pinch (a wheel with ctrlKey) zoom, not scroll.
+  if (e.type === 'wheel' && (e as WheelEvent).ctrlKey) return;
+  if (inViewer(e.target)) readerInput = true;
+}
+
+function onKeyInput(e: KeyboardEvent): void {
+  if (e.ctrlKey || e.metaKey || e.altKey || !SCROLL_KEYS.has(e.key)) return;
+  const el = e.target instanceof Element ? e.target : null;
+  if (el?.closest('input, textarea, select, [contenteditable="true"], [role="menu"]')) return;
+  // Space on a button is that button's click.
+  if (e.key === ' ' && el?.closest('button, a, [role="button"]')) return;
+  readerInput = true;
+}
+
 function install(): void {
   if (installed) return;
   installed = true;
-  let { currentPage, fitMode, scale, pendingScrollPage } = useViewerStore.getState();
+  for (const type of ['wheel', 'pointerdown', 'touchstart'])
+    window.addEventListener(type, onPointerInput, { capture: true, passive: true });
+  window.addEventListener('keydown', onKeyInput, { capture: true, passive: true });
+
+  let { currentPage, fitMode, scale, pendingScrollPage, autoScroll } = useViewerStore.getState();
   useViewerStore.subscribe((state) => {
     // In a fit mode the scale is derived from the window and changes on every
     // resize; only a hand-picked zoom is the reader's own to remember.
     const pageMoved = state.currentPage !== currentPage;
-    if (active && (state.fitMode !== fitMode || state.scale !== scale))
-      layoutChangedAt = Date.now();
+    // Input before a relayout did not move the reader to where it lands them.
+    if (state.fitMode !== fitMode || state.scale !== scale) readerInput = false;
     // A jump (goToPage sets a new pending scroll alongside the page) is always
-    // the reader's doing; an indicator change right after a zoom is the layout's.
+    // the reader's doing.
     const jumped =
       state.pendingScrollPage !== null && state.pendingScrollPage !== pendingScrollPage;
-    const readerMoved = pageMoved && (jumped || Date.now() - layoutChangedAt >= LAYOUT_SETTLE_MS);
+    const readerMoved = pageMoved && (jumped || readerInput);
+    const startedAutoScroll = state.autoScroll && !autoScroll;
     const changed =
       pageMoved ||
       state.fitMode !== fitMode ||
       (state.fitMode === 'custom' && state.scale !== scale);
-    ({ currentPage, fitMode, scale, pendingScrollPage } = state);
+    ({ currentPage, fitMode, scale, pendingScrollPage, autoScroll } = state);
+    // Auto-scroll reads on from wherever it starts.
+    if (startedAutoScroll) forgetOfferedPage();
     if (!changed || !active) return;
     if (readerMoved) offered = null;
     pending = true;
     clearTimeout(timer);
     timer = setTimeout(flushReadingPosition, DEBOUNCE_MS);
+  });
+  // Here rather than with the notice: the offered page outlives the notice
+  // (auto-scroll withdraws it), and must still go when an edit renumbers pages.
+  let { docVersion } = useDocumentStore.getState();
+  useDocumentStore.subscribe((state) => {
+    if (state.docVersion === docVersion) return;
+    docVersion = state.docVersion;
+    forgetOfferedPage();
   });
   // The debounce would otherwise lose the last half second on a quit or reload.
   window.addEventListener('pagehide', flushReadingPosition);
@@ -105,7 +144,7 @@ export function startReadingPosition(keys: PositionKeys, offeredPage?: number): 
   session += 1;
   active = isContentKey(keys.fingerprint) ? keys : null;
   offered = active && offeredPage !== undefined ? offeredPage : null;
-  layoutChangedAt = Number.NEGATIVE_INFINITY;
+  readerInput = false;
   install();
   // Opening is enough to make this the document to continue, scrolled or not.
   // Only the note: the position itself was just read from storage.
@@ -121,10 +160,11 @@ export function stopReadingPosition(): void {
 }
 
 /**
- * The offered page no longer names the same content (a page was deleted or
- * moved before it), so stop recording it in place of the current page.
+ * Stop recording the offered page in place of the current one: the reader has
+ * started reading on (auto-scroll), or the number no longer names the same
+ * content (an in-place rewrite bumped docVersion: a page deleted or moved).
  */
-export function forgetOfferedPage(): void {
+function forgetOfferedPage(): void {
   if (offered === null) return;
   offered = null;
   // Now, not on the next page turn: a save that follows records where the

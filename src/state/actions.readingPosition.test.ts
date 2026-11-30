@@ -50,7 +50,15 @@ const open = (body: string, options?: Parameters<typeof loadSource>[1], path?: s
   loadSource({ kind: 'bytes', data: pdf(body), name: `${body}.pdf`, path }, options);
 /** The start screen's Continue: straight back to the remembered page. */
 const RESUME = { resume: true };
-const scrollTo = (page: number) => useViewerStore.getState().setCurrentPage(page);
+/** The scrollable viewer, so reader input can come from inside it. */
+let viewer: HTMLElement;
+/** The reader scrolling: a wheel over the viewer, then the indicator moving. */
+const scrollTo = (page: number) => {
+  viewer.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+  useViewerStore.getState().setCurrentPage(page);
+};
+/** The page indicator moving on its own, as a relayout does. */
+const indicatorTo = (page: number) => useViewerStore.getState().setCurrentPage(page);
 const pageOf = async (body: string) =>
   findPosition({ fingerprint: await keyOf(body), idKey: null, pathKey: null }, 1000)?.page ?? null;
 const remember = async (body: string, page: number) =>
@@ -66,6 +74,10 @@ beforeEach(async () => {
   // this test's storage.
   await closeDocument();
   localStorage.clear();
+  document.body.replaceChildren();
+  viewer = document.createElement('div');
+  document.body.appendChild(viewer);
+  setViewerElement(viewer);
   useViewerStore.getState().reset();
   vi.useFakeTimers();
   vi.mocked(announce).mockClear();
@@ -127,7 +139,6 @@ describe('resuming a remembered page', () => {
     expect(readLastDocument()?.page).toBe(47);
     expect(capturePositionForSave().position.page).toBe(47);
     // Turning a page is the reader's answer: from then on it is where they are.
-    vi.advanceTimersByTime(1000);
     scrollTo(3);
     vi.advanceTimersByTime(500);
     expect(await pageOf('a')).toBe(3);
@@ -141,14 +152,73 @@ describe('resuming a remembered page', () => {
     // Zoomed out until several pages fit: the midpoint lands on page 2.
     useViewerStore.setState({ fitMode: 'custom', scale: 0.25 });
     vi.advanceTimersByTime(100);
-    useViewerStore.getState().setCurrentPage(2);
+    indicatorTo(2);
     vi.advanceTimersByTime(500);
     expect(await pageOf('a')).toBe(47);
     // A real move later still counts.
-    vi.advanceTimersByTime(2000);
     scrollTo(4);
     vi.advanceTimersByTime(500);
     expect(await pageOf('a')).toBe(4);
+  });
+
+  it('keeps the offered page when opening at a saved low zoom moves the indicator', async () => {
+    const path = 'C:\\docs\\a.pdf';
+    setReadingPosition(
+      { fingerprint: await keyOf('a'), idKey: null, pathKey: null },
+      { page: 5, scale: 0.25, fitMode: 'custom' },
+    );
+    await open('a', undefined, path);
+    expect(useViewerStore.getState().scale).toBe(0.25);
+    // Several pages fit, so the midpoint lands on page 2 with no scrolling at all.
+    indicatorTo(2);
+    vi.advanceTimersByTime(2000);
+    expect(await pageOf('a')).toBe(5);
+    expect(readLastDocument()?.page).toBe(5);
+  });
+
+  it('counts a scroll straight after a zoom as the reader moving', async () => {
+    const path = 'C:\\docs\\a.pdf';
+    await remember('a', 5);
+    await open('a', undefined, path);
+    useViewerStore.setState({ fitMode: 'custom', scale: 0.25 });
+    scrollTo(3);
+    vi.advanceTimersByTime(500);
+    expect(await pageOf('a')).toBe(3);
+    expect(readLastDocument()?.page).toBe(3);
+  });
+
+  it('does not count input from before a zoom, or a Ctrl+wheel zoom, as moving', async () => {
+    await remember('a', 47);
+    await open('a');
+    viewer.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+    useViewerStore.setState({ fitMode: 'custom', scale: 0.5 });
+    indicatorTo(2);
+    viewer.dispatchEvent(new WheelEvent('wheel', { bubbles: true, ctrlKey: true }));
+    useViewerStore.setState({ scale: 0.25 });
+    indicatorTo(3);
+    vi.advanceTimersByTime(500);
+    expect(await pageOf('a')).toBe(47);
+  });
+
+  it('counts the scroll keys as the reader moving', async () => {
+    await remember('a', 47);
+    await open('a');
+    viewer.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }));
+    indicatorTo(2);
+    vi.advanceTimersByTime(500);
+    expect(await pageOf('a')).toBe(2);
+  });
+
+  it('reads on from where auto-scroll starts, so a later edit and save agree', async () => {
+    const path = 'C:\\docs\\a.pdf';
+    await remember('a', 6);
+    await open('a', undefined, path);
+    useViewerStore.setState({ autoScroll: true });
+    useViewerStore.setState({ autoScroll: false });
+    expect(readLastDocument()?.page).toBe(1);
+    useDocumentStore.getState().bumpDocVersion();
+    expect(readLastDocument()?.page).toBe(1);
+    expect(capturePositionForSave().position.page).toBe(1);
   });
 
   it('names the current page in Continue as soon as an edit drops the offer', async () => {

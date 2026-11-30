@@ -25,7 +25,6 @@ import { usePlacementStore } from '@/features/placement/store';
 import { useRecentDocumentsStore } from '@/features/recentFiles/store';
 import {
   findPosition,
-  forgetOfferedPage,
   positionKeys,
   setReadingPosition,
   type PositionKeys,
@@ -174,11 +173,10 @@ function offerResume(fingerprint: string, page: number): void {
   const version = useDocumentStore.getState().docVersion;
   // Page operations rewrite the bytes in place and keep the fingerprint, so
   // after deleting page 2 "page 5" is what was page 6. Any in-place rewrite
-  // bumps docVersion: withdraw the offer then, rather than mapping it.
+  // bumps docVersion: withdraw the offer then, rather than mapping it. (The
+  // recorder forgets the offered page itself.)
   const unwatchEdits = useDocumentStore.subscribe((state) => {
-    if (state.docVersion === version) return;
-    withdrawResumeOffer();
-    forgetOfferedPage();
+    if (state.docVersion !== version) withdrawResumeOffer();
   });
   // Starting auto-scroll is reading on from here, and the notice would sit
   // over its speed controls, where a click meant for Slower lands on the jump.
