@@ -32,6 +32,12 @@ interface ViewerState {
   autoScrollSpeed: number;
   /** Set when something requests a scroll-to-page; the viewer clears it. */
   pendingScrollPage: number | null;
+  /**
+   * Counts goToPage calls. The viewer takes a pending scroll from inside the
+   * set that made it, and zustand then hands every later listener the cleared
+   * state, so a listener that must tell a jump from a scroll watches this.
+   */
+  pageJumps: number;
   /** Bumped to force pages to re-rasterise (e.g. devicePixelRatio changed). */
   renderNonce: number;
 
@@ -127,6 +133,7 @@ export const useViewerStore = create<ViewerState>((set, get) => ({
   autoScrollPaused: false,
   autoScrollSpeed: AUTO_SCROLL_DEFAULT,
   pendingScrollPage: null,
+  pageJumps: 0,
   renderNonce: 0,
 
   setScale: (scale) => set({ scale: clampScale(scale), fitMode: 'custom' }),
@@ -153,7 +160,7 @@ export const useViewerStore = create<ViewerState>((set, get) => ({
   goToPage: (n) => {
     const { numPages } = get();
     const page = Math.min(Math.max(1, Math.round(n)), Math.max(1, numPages));
-    set({ currentPage: page, pendingScrollPage: page });
+    set((s) => ({ currentPage: page, pendingScrollPage: page, pageJumps: s.pageJumps + 1 }));
   },
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),

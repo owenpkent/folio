@@ -13,7 +13,8 @@ const DEBOUNCE_MS = 500;
 const SCROLL_KEYS = new Set(['PageUp', 'PageDown', ' ', 'ArrowUp', 'ArrowDown', 'Home', 'End']);
 /**
  * Whether the reader has scrolled by hand (wheel, touch, a drag, the scroll
- * keys) since recording started or the zoom or fit last changed. The page
+ * keys, moving focus into the page, as tabbing through form fields does)
+ * since recording started or the zoom or fit last changed. The page
  * indicator also moves on its own: zoomed out until several pages fit, the
  * viewport's midpoint lands on page 2 with the scroll still at the top, and
  * that happens on opening at a saved low zoom as much as on zooming. Only a
@@ -39,8 +40,9 @@ let pending = false;
 /**
  * A remembered page the reader was offered ("You left off at page N") and has
  * not yet gone to or away from. Until they turn a page, it is still where they
- * read to: a zoom or a save on page 1 records it, not page 1. Cleared by any
- * page change, and by an edit that renumbers pages (see forgetOfferedPage).
+ * read to: a zoom or a save on page 1 records it, not page 1. Cleared by a
+ * jump, by a page change the reader caused (see readerInput), and by
+ * auto-scroll or an edit that renumbers pages (see forgetOfferedPage).
  */
 let offered: number | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -55,6 +57,12 @@ function onPointerInput(e: Event): void {
   // Ctrl+wheel and a trackpad pinch (a wheel with ctrlKey) zoom, not scroll.
   if (e.type === 'wheel' && (e as WheelEvent).ctrlKey) return;
   if (inViewer(e.target)) readerInput = true;
+}
+
+function onFocusInput(e: FocusEvent): void {
+  // Focus landing on a field in a page scrolls it into view. Not the viewer
+  // itself: Folio focuses that on open and after a jump, without scrolling.
+  if (e.target !== getViewerElement() && inViewer(e.target)) readerInput = true;
 }
 
 function onKeyInput(e: KeyboardEvent): void {
@@ -72,25 +80,27 @@ function install(): void {
   for (const type of ['wheel', 'pointerdown', 'touchstart'])
     window.addEventListener(type, onPointerInput, { capture: true, passive: true });
   window.addEventListener('keydown', onKeyInput, { capture: true, passive: true });
+  window.addEventListener('focusin', onFocusInput, { capture: true, passive: true });
 
-  let { currentPage, fitMode, scale, pendingScrollPage, autoScroll } = useViewerStore.getState();
+  let { currentPage, fitMode, scale, pageJumps, autoScroll } = useViewerStore.getState();
   useViewerStore.subscribe((state) => {
     // In a fit mode the scale is derived from the window and changes on every
     // resize; only a hand-picked zoom is the reader's own to remember.
     const pageMoved = state.currentPage !== currentPage;
     // Input before a relayout did not move the reader to where it lands them.
     if (state.fitMode !== fitMode || state.scale !== scale) readerInput = false;
-    // A jump (goToPage sets a new pending scroll alongside the page) is always
-    // the reader's doing.
-    const jumped =
-      state.pendingScrollPage !== null && state.pendingScrollPage !== pendingScrollPage;
-    const readerMoved = pageMoved && (jumped || readerInput);
+    // A jump (goToPage: the page box, a thumbnail, Next page) is always the
+    // reader's doing. Counted rather than read off pendingScrollPage, which
+    // the viewer clears before this listener ever sees it set.
+    const jumped = state.pageJumps !== pageJumps;
+    const readerMoved = jumped || (pageMoved && readerInput);
     const startedAutoScroll = state.autoScroll && !autoScroll;
     const changed =
       pageMoved ||
+      jumped ||
       state.fitMode !== fitMode ||
       (state.fitMode === 'custom' && state.scale !== scale);
-    ({ currentPage, fitMode, scale, pendingScrollPage, autoScroll } = state);
+    ({ currentPage, fitMode, scale, pageJumps, autoScroll } = state);
     // Auto-scroll reads on from wherever it starts.
     if (startedAutoScroll) forgetOfferedPage();
     if (!changed || !active) return;

@@ -50,6 +50,17 @@ const open = (body: string, options?: Parameters<typeof loadSource>[1], path?: s
   loadSource({ kind: 'bytes', data: pdf(body), name: `${body}.pdf`, path }, options);
 /** The start screen's Continue: straight back to the remembered page. */
 const RESUME = { resume: true };
+/**
+ * Stands in for the mounted viewer, which takes a jump request (clearing it)
+ * from inside the set that made it. Subscribed before anything else, as the
+ * viewer is before the recorder installs, so it hears the jump first.
+ */
+let viewerTakesJumps = false;
+useViewerStore.subscribe((state, previous) => {
+  if (!viewerTakesJumps) return;
+  if (state.pendingScrollPage != null && state.pendingScrollPage !== previous.pendingScrollPage)
+    useViewerStore.getState().clearPendingScroll();
+});
 /** The scrollable viewer, so reader input can come from inside it. */
 let viewer: HTMLElement;
 /** The reader scrolling: a wheel over the viewer, then the indicator moving. */
@@ -74,6 +85,7 @@ beforeEach(async () => {
   // this test's storage.
   await closeDocument();
   localStorage.clear();
+  viewerTakesJumps = false;
   document.body.replaceChildren();
   viewer = document.createElement('div');
   document.body.appendChild(viewer);
@@ -198,6 +210,35 @@ describe('resuming a remembered page', () => {
     indicatorTo(3);
     vi.advanceTimersByTime(500);
     expect(await pageOf('a')).toBe(47);
+  });
+
+  it('counts a jump the viewer takes at once, as the page box makes', async () => {
+    const path = 'C:\\docs\\a.pdf';
+    await remember('a', 5);
+    await open('a', undefined, path);
+    viewerTakesJumps = true;
+    useViewerStore.getState().goToPage(3);
+    expect(useViewerStore.getState().pendingScrollPage).toBeNull();
+    vi.advanceTimersByTime(500);
+    expect(await pageOf('a')).toBe(3);
+    expect(readLastDocument()?.page).toBe(3);
+  });
+
+  it('counts tabbing into a form field on a page as the reader moving', async () => {
+    await remember('a', 5);
+    await open('a');
+    // Folio focusing the viewer itself is not a move.
+    viewer.tabIndex = 0;
+    viewer.focus();
+    indicatorTo(2);
+    vi.advanceTimersByTime(500);
+    expect(await pageOf('a')).toBe(5);
+    const field = document.createElement('input');
+    viewer.appendChild(field);
+    field.focus();
+    indicatorTo(4);
+    vi.advanceTimersByTime(500);
+    expect(await pageOf('a')).toBe(4);
   });
 
   it('counts the scroll keys as the reader moving', async () => {
