@@ -39,7 +39,8 @@ export function EmptyState() {
   const onContinue = async () => {
     if (!last) return;
     // The remembered position is applied by the load itself.
-    if (!(await openRecentDocument(last.path))) setLast(null);
+    // The button names the page, so clicking it goes there: no offer.
+    if (!(await openRecentDocument(last.path, { resume: true }))) setLast(null);
   };
 
   const onDrop = async (e: DragEvent<HTMLDivElement>) => {

@@ -42,7 +42,7 @@ describe('EmptyState Continue button', () => {
     openPath.mockResolvedValue(true);
     render(<EmptyState />);
     fireEvent.click(screen.getByRole('button', { name: /^continue/i }));
-    await waitFor(() => expect(openPath).toHaveBeenCalledWith(note.path));
+    await waitFor(() => expect(openPath).toHaveBeenCalledWith(note.path, { resume: true }));
     expect(localStorage.getItem(NOTE_KEY)).not.toBeNull();
   });
 

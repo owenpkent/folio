@@ -3,8 +3,10 @@
 Status: shipped in 0.9.1 (2026-11-23). It was also in 0.9.0, whose installer crashed on launch.
 
 Folio remembers where you were in each document (the page, and the zoom and
-fit mode) and puts you back there when you reopen it. The start screen offers
-a **Continue** button for the last document you had open.
+fit mode). When you reopen it, the document opens at the top at the zoom you
+left it at, and a notice says "You left off at page N" with a **Go to page N**
+button. The start screen offers a **Continue** button for the last document
+you had open, which goes straight back to its page.
 
 This replaced the broader bookmark-editing proposal in [bookmarks.md](bookmarks.md).
 The real need was resuming reading, not editing the outline.
@@ -15,7 +17,7 @@ The real need was resuming reading, not editing the outline.
 | --- | --- |
 | What is restored | Top of the remembered page, plus zoom and fit mode |
 | On launch with no file | A large "Continue: name.pdf, page N" button on the start screen. Nothing opens automatically. |
-| Notice on resume | None on screen. The document simply opens at the remembered page (an earlier design showed a "Resumed at page N" toast with a **Start over** button; it was dropped). Screen readers still hear it: the open announcement gets ", resumed at page N". |
+| Notice on resume | Changed 2026-11-29: reopening no longer jumps. The document opens at the top and a notice offers "You left off at page N" with a **Go to page N** button. The notice stays until it is dismissed, taken, or another document opens or this one closes (no timer). The open announcement gets ", you left off at page N". Continue is the exception: its button already names the page, so it jumps straight there and the announcement says ", resumed at page N". An offered page stays the one Continue names until the reader moves. (Earlier designs: a "Resumed at page N" toast with **Start over**, then a silent jump in 1.0.1.) |
 | A file changed by another app | Lookup chain: exact content hash, then the first trailer `/ID`, then the file path. Both fallback keys are stored only as SHA-256 digests, so there is no readable list of files opened. A match whose page is beyond the file's page count is ignored. |
 
 ## Storage

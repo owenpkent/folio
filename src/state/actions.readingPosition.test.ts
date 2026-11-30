@@ -32,7 +32,11 @@ vi.mock('@/core/pdf', async (orig) => {
   };
 });
 vi.mock('@/a11y/announcer', () => ({ announce: vi.fn() }));
-vi.mock('@/components/common/toastStore', () => ({ pushToast: vi.fn() }));
+const dismissToast = vi.hoisted(() => vi.fn());
+vi.mock('@/components/common/toastStore', () => ({
+  pushToast: vi.fn(() => 'toast-1'),
+  useToastStore: { getState: () => ({ dismiss: dismissToast }) },
+}));
 
 import { useDocumentStore } from './documentStore';
 import { useViewerStore } from './viewerStore';
@@ -43,6 +47,8 @@ const pdf = (body: string) => new TextEncoder().encode(`%PDF-1.7\n${body}`);
 const keyOf = async (body: string) => (await contentKey({ kind: 'bytes', data: pdf(body) }))!;
 const open = (body: string, options?: Parameters<typeof loadSource>[1], path?: string) =>
   loadSource({ kind: 'bytes', data: pdf(body), name: `${body}.pdf`, path }, options);
+/** The start screen's Continue: straight back to the remembered page. */
+const RESUME = { resume: true };
 const scrollTo = (page: number) => useViewerStore.getState().setCurrentPage(page);
 const pageOf = async (body: string) =>
   findPosition({ fingerprint: await keyOf(body), idKey: null, pathKey: null }, 1000)?.page ?? null;
@@ -61,13 +67,56 @@ beforeEach(async () => {
   vi.useFakeTimers();
   vi.mocked(announce).mockClear();
   vi.mocked(pushToast).mockClear();
+  dismissToast.mockClear();
 });
+
+/** The "You left off" offer's button, from the last toast pushed. */
+const offerButton = () => {
+  const action = vi.mocked(pushToast).mock.lastCall?.[2];
+  if (!action) throw new Error('no offer was made');
+  return action;
+};
 afterEach(() => vi.useRealTimers());
 
 describe('resuming a remembered page', () => {
-  it('jumps there and announces it once, without a toast', async () => {
+  it('opens at the top and offers the remembered page', async () => {
     await remember('a', 47);
     await open('a');
+    expect(useViewerStore.getState().currentPage).toBe(1);
+    expect(announce).toHaveBeenCalledWith('Opened a.pdf, 100 pages, you left off at page 47');
+    expect(pushToast).toHaveBeenCalledWith(
+      'You left off at page 47.',
+      'info',
+      expect.objectContaining({ label: 'Go to page 47' }),
+      { sticky: true },
+    );
+    offerButton().onClick();
+    expect(useViewerStore.getState().currentPage).toBe(47);
+  });
+
+  it('withdraws the offer when another document opens, and never applies it there', async () => {
+    await remember('a', 47);
+    await open('a');
+    const { onClick } = offerButton();
+    await open('b');
+    expect(dismissToast).toHaveBeenCalledWith('toast-1');
+    onClick();
+    expect(useViewerStore.getState().currentPage).toBe(1);
+  });
+
+  it('keeps the offered page when the reader does not move', async () => {
+    const path = 'C:\\docs\\a.pdf';
+    await remember('a', 47);
+    await open('a', undefined, path);
+    expect(readLastDocument()?.page).toBe(47);
+    await closeDocument();
+    expect(await pageOf('a')).toBe(47);
+    expect(readLastDocument()?.page).toBe(47);
+  });
+
+  it('jumps straight there for Continue, announced once, without a toast', async () => {
+    await remember('a', 47);
+    await open('a', RESUME);
     expect(useViewerStore.getState().currentPage).toBe(47);
     expect(useViewerStore.getState().pendingScrollPage).toBe(47);
     expect(announce).toHaveBeenCalledTimes(1);
@@ -102,7 +151,7 @@ describe('resuming a remembered page', () => {
     useViewerStore.setState({ fitMode: 'custom', scale: 2 });
     scrollTo(5);
     await closeDocument();
-    await open('a');
+    await open('a', RESUME);
     expect(useViewerStore.getState()).toMatchObject({
       currentPage: 5,
       fitMode: 'custom',
@@ -139,7 +188,7 @@ describe('recording the position', () => {
   it('does not let the reset to page 1 during a load erase the stored page', async () => {
     await open('a');
     scrollTo(30);
-    await open('a');
+    await open('a', RESUME);
     expect(useViewerStore.getState().currentPage).toBe(30);
     vi.advanceTimersByTime(1000);
     expect(await pageOf('a')).toBe(30);
@@ -173,7 +222,7 @@ describe('recording the position', () => {
 
   it('forgets the page when the reader scrolls back to the top', async () => {
     await remember('a', 47);
-    await open('a');
+    await open('a', RESUME);
     scrollTo(1);
     vi.advanceTimersByTime(500);
     expect(await pageOf('a')).toBeNull();
@@ -282,7 +331,7 @@ describe('finding a document whose bytes changed', () => {
     scrollTo(30);
     await closeDocument();
 
-    await open('a, re-saved by another program');
+    await open('a, re-saved by another program', RESUME);
     expect(useViewerStore.getState().currentPage).toBe(30);
     expect(announce).toHaveBeenLastCalledWith(
       'Opened a, re-saved by another program.pdf, 100 pages, resumed at page 30',
@@ -298,7 +347,7 @@ describe('finding a document whose bytes changed', () => {
     await closeDocument();
 
     engineFingerprint = 'ID-TWO';
-    await open('b', undefined, 'c:/docs/report.pdf');
+    await open('b', RESUME, 'c:/docs/report.pdf');
     expect(useViewerStore.getState().currentPage).toBe(30);
   });
 
@@ -320,7 +369,7 @@ describe('finding a document whose bytes changed', () => {
     await closeDocument();
 
     numPages = 20;
-    await open('a, shorter');
+    await open('a, shorter', RESUME);
     expect(useViewerStore.getState().currentPage).toBe(1);
   });
 

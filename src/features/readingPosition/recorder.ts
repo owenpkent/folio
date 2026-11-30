@@ -67,15 +67,21 @@ export function flushReadingPosition(): void {
   pending = false;
 }
 
-/** Start recording the viewer's position under this document. Call after restoring. */
-export function startReadingPosition(keys: PositionKeys): void {
+/**
+ * Start recording the viewer's position under this document. Call after restoring.
+ *
+ * @param offeredPage A remembered page the reader was offered rather than taken
+ *   to. Continue keeps naming it until the reader moves: opening a document to
+ *   glance at its first page is no reason to forget where they had read to.
+ */
+export function startReadingPosition(keys: PositionKeys, offeredPage?: number): void {
   flushReadingPosition();
   session += 1;
   active = isContentKey(keys.fingerprint) ? keys : null;
   install();
   // Opening is enough to make this the document to continue, scrolled or not.
   // Only the note: the position itself was just read from storage.
-  if (active) writeNote(useViewerStore.getState().currentPage);
+  if (active) writeNote(offeredPage ?? useViewerStore.getState().currentPage);
 }
 
 /** Flush and stop. Call before the stores reset or another document loads. */

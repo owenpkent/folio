@@ -16,6 +16,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Reopening a document asks before taking you back.** It opens at the top,
+  and a notice says "You left off at page N" with a **Go to page N** button.
+  The notice stays until you dismiss it or open something else. The start
+  screen's **Continue** button still goes straight to your page.
 - **Folio now keeps a list of recently opened file locations.** Until now the
   only location it stored was the last document's, for the Continue button.
   The list holds paths only (never page contents), stays on this computer, and

@@ -6,7 +6,7 @@ import { announce } from '@/a11y/announcer';
 // The toast store only, not the components barrel: that also exports Button,
 // ToastHost, and the rest of the UI kit, which this low-level orchestration
 // module has no business importing (same rule as the feature imports below).
-import { pushToast } from '@/components/common/toastStore';
+import { pushToast, useToastStore } from '@/components/common/toastStore';
 import { useAnnotationStore } from '@/features/annotations';
 // Store only, not the feature barrel: that also exports CombineModal, which
 // pulls in UI modules this low-level orchestration module has no business
@@ -129,6 +129,41 @@ export interface LoadOptions {
    * scroll, which that resume is itself reproducing.
    */
   page?: number;
+  /**
+   * Go straight back to the remembered page. Without it a remembered page is
+   * offered instead ("You left off at page N", with a button), and the
+   * document opens at the top. Only the start screen's Continue sets it: its
+   * button already names the page, so clicking it is the answer.
+   */
+  resume?: boolean;
+}
+
+/** The open "You left off at page N" offer, so a new open or a close can withdraw it. */
+let resumeOfferId: string | null = null;
+
+function withdrawResumeOffer(): void {
+  if (resumeOfferId) useToastStore.getState().dismiss(resumeOfferId);
+  resumeOfferId = null;
+}
+
+function offerResume(fingerprint: string, page: number): void {
+  resumeOfferId = pushToast(
+    `You left off at page ${page}.`,
+    'info',
+    {
+      label: `Go to page ${page}`,
+      onClick: () => {
+        resumeOfferId = null;
+        // The offer is withdrawn on every open and close, so this is belt and
+        // braces: never jump a different document to this one's page.
+        const doc = useDocumentStore.getState();
+        if (doc.status !== 'ready' || doc.info?.fingerprint !== fingerprint) return;
+        useViewerStore.getState().goToPage(page);
+        announce(`Page ${page}`);
+      },
+    },
+    { sticky: true },
+  );
 }
 
 /**
@@ -151,6 +186,7 @@ export async function loadSourceHoldingLock(
   // First, so the outgoing document's last page is written under its own key
   // rather than lost, or filed under the new document's once that is loaded.
   stopReadingPosition();
+  withdrawResumeOffer();
   const engine = getEngine();
   const doc = useDocumentStore.getState();
   const viewer = useViewerStore.getState();
@@ -185,7 +221,7 @@ export async function loadSourceHoldingLock(
     viewer.reset();
     viewer.setNumPages(info.numPages);
     const keys = await positionKeys(info.fingerprint, legacyKey, sourcePath);
-    const resumedAt = restoreReadingPosition(keys, info.numPages, options);
+    const remembered = restoreReadingPosition(keys, info.numPages, options);
     useAnnotationStore.getState().loadForDocument(info.fingerprint);
     useSignatureStore.getState().loadForDocument(info.fingerprint);
     useEditStore.getState().loadForDocument(info.fingerprint);
@@ -217,11 +253,17 @@ export async function loadSourceHoldingLock(
     });
     announce(
       `Opened ${info.name}, ${info.numPages} page${info.numPages === 1 ? '' : 's'}` +
-        (resumedAt ? `, resumed at page ${resumedAt}` : ''),
+        (remembered
+          ? remembered.resumed
+            ? `, resumed at page ${remembered.page}`
+            : `, you left off at page ${remembered.page}`
+          : ''),
     );
+    if (remembered && !remembered.resumed) offerResume(info.fingerprint, remembered.page);
     // After the restore, never before: viewer.reset() above briefly puts the
     // viewer on page 1, and recording that would erase the page just read back.
-    startReadingPosition(keys);
+    // An offered page stays the one to continue from until the reader moves.
+    startReadingPosition(keys, remembered?.page);
     return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Failed to open document';
@@ -233,14 +275,14 @@ export async function loadSourceHoldingLock(
 
 /**
  * Jump to the page an explicit request or the reader's last visit names, and
- * return the page only when it was the remembered one (the caller announces
- * and toasts that case; an explicit page needs neither).
+ * report the remembered page, and whether it was jumped to (`resume`) or is
+ * to be offered. An explicit page returns null: it needs no announcing.
  */
 function restoreReadingPosition(
   keys: PositionKeys,
   numPages: number,
-  { page }: LoadOptions,
-): number | null {
+  { page, resume = false }: LoadOptions,
+): { page: number; resumed: boolean } | null {
   const viewer = useViewerStore.getState();
   const usable = findPosition(keys, numPages);
   if (usable) {
@@ -261,8 +303,8 @@ function restoreReadingPosition(
     return null;
   }
   if (!usable || usable.page <= 1) return null;
-  viewer.goToPage(usable.page);
-  return usable.page;
+  if (resume) viewer.goToPage(usable.page);
+  return { page: usable.page, resumed: resume };
 }
 
 /**
@@ -282,6 +324,7 @@ export async function closeDocument(): Promise<void> {
     async () => {
       // Before the reset below, which would put the viewer back on page 1.
       stopReadingPosition();
+      withdrawResumeOffer();
       await getEngine().closeDocument();
       resetPageSizes();
       useDocumentStore.getState().reset();

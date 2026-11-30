@@ -46,7 +46,7 @@ describe('EmptyState recent files', () => {
     openPath.mockResolvedValue(true);
     render(<EmptyState />);
     fireEvent.click(within(recentList()).getByRole('button', { name: /a\.pdf/ }));
-    await waitFor(() => expect(openPath).toHaveBeenCalledWith('/home/u/a.pdf'));
+    await waitFor(() => expect(openPath).toHaveBeenCalledWith('/home/u/a.pdf', { resume: false }));
     expect(useRecentDocumentsStore.getState().paths).toEqual(['/home/u/a.pdf']);
   });
 

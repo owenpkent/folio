@@ -22,16 +22,18 @@ import { useDocumentStore } from '@/state/documentStore';
  *   with a red toast about a document they never opened -- because it lived on
  *   a share, or a drive that is not plugged in, or was synced away since -- is
  *   noise about a convenience that simply did not happen.
+ * @param resume Go straight back to the remembered page instead of offering
+ *   it. Only the start screen's Continue, which names the page, passes it.
  */
 export async function openPath(
   path: string,
-  { page, silent = false }: { page?: number; silent?: boolean } = {},
+  { page, silent = false, resume }: { page?: number; silent?: boolean; resume?: boolean } = {},
 ): Promise<boolean> {
   try {
     const source = await readPath(path);
     // The page goes to loadSource, which announces once and lets an explicit
     // page win over the remembered reading position.
-    await loadSource(source, { page });
+    await loadSource(source, { page, resume });
     // Resolving is not the same as loading: loadSource catches its own
     // failures, records them on the document store, and returns normally. On a
     // file whose bytes read fine but whose PDF structure does not parse, going
