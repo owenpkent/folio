@@ -25,6 +25,7 @@ import { usePlacementStore } from '@/features/placement/store';
 import { useRecentDocumentsStore } from '@/features/recentFiles/store';
 import {
   findPosition,
+  forgetOfferedPage,
   positionKeys,
   setReadingPosition,
   type PositionKeys,
@@ -48,6 +49,7 @@ import {
   withDocumentMutation,
 } from './documentMutationStore';
 import { useDocumentStore } from './documentStore';
+import { focusViewer } from './viewerElement';
 import { useViewerStore } from './viewerStore';
 
 /**
@@ -158,25 +160,42 @@ export interface LoadOptions {
 
 /** The open "You left off at page N" offer, so a new open or a close can withdraw it. */
 let resumeOfferId: string | null = null;
+/** Stops watching for an edit that would renumber the offered page. */
+let unwatchResumeOffer: (() => void) | null = null;
 
 function withdrawResumeOffer(): void {
+  unwatchResumeOffer?.();
+  unwatchResumeOffer = null;
   if (resumeOfferId) useToastStore.getState().dismiss(resumeOfferId);
   resumeOfferId = null;
 }
 
 function offerResume(fingerprint: string, page: number): void {
+  const version = useDocumentStore.getState().docVersion;
+  // Page operations rewrite the bytes in place and keep the fingerprint, so
+  // after deleting page 2 "page 5" is what was page 6. Any in-place rewrite
+  // bumps docVersion: withdraw the offer then, rather than mapping it.
+  unwatchResumeOffer = useDocumentStore.subscribe((state) => {
+    if (state.docVersion === version) return;
+    withdrawResumeOffer();
+    forgetOfferedPage();
+  });
   resumeOfferId = pushToast(
     `You left off at page ${page}.`,
     'info',
     {
       label: `Go to page ${page}`,
       onClick: () => {
-        resumeOfferId = null;
-        // The offer is withdrawn on every open and close, so this is belt and
-        // braces: never jump a different document to this one's page.
+        withdrawResumeOffer();
+        // The offer is withdrawn on every open, close and edit, so this is belt
+        // and braces: never jump a different document (or a renumbered one).
         const doc = useDocumentStore.getState();
         if (doc.status !== 'ready' || doc.info?.fingerprint !== fingerprint) return;
+        if (doc.docVersion !== version) return;
         useViewerStore.getState().goToPage(page);
+        // The toast's button, which had focus, is about to go: put the keyboard
+        // back on the viewer so the arrow keys keep scrolling.
+        focusViewer();
         announce(`Page ${page}`);
       },
     },
@@ -320,9 +339,16 @@ function restoreReadingPosition(
     if (page > 1) viewer.goToPage(page);
     return null;
   }
-  if (!usable || usable.page <= 1) return null;
-  if (resume) viewer.goToPage(usable.page);
-  return { page: usable.page, resumed: resume };
+  const remembered = usable && usable.page > 1 ? usable.page : null;
+  if (remembered && resume) {
+    viewer.goToPage(remembered);
+    return { page: remembered, resumed: true };
+  }
+  // Opening at the top means the top: reopening the document already on
+  // screen keeps the scroller's offset otherwise, page box saying 1 while
+  // page 1 sits half above the window.
+  viewer.goToPage(1);
+  return remembered ? { page: remembered, resumed: false } : null;
 }
 
 /**

@@ -9,6 +9,7 @@ export {
 export {
   capturePositionForSave,
   flushReadingPosition,
+  forgetOfferedPage,
   recordPositionForBytes,
   type SavedPositionContext,
   startReadingPosition,

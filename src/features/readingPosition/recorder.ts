@@ -23,6 +23,13 @@ let active: PositionKeys | null = null;
  */
 let session = 0;
 let pending = false;
+/**
+ * A remembered page the reader was offered ("You left off at page N") and has
+ * not yet gone to or away from. Until they turn a page, it is still where they
+ * read to: a zoom or a save on page 1 records it, not page 1. Cleared by any
+ * page change, and by an edit that renumbers pages (see forgetOfferedPage).
+ */
+let offered: number | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let installed = false;
 
@@ -33,12 +40,14 @@ function install(): void {
   useViewerStore.subscribe((state) => {
     // In a fit mode the scale is derived from the window and changes on every
     // resize; only a hand-picked zoom is the reader's own to remember.
+    const pageMoved = state.currentPage !== currentPage;
     const changed =
-      state.currentPage !== currentPage ||
+      pageMoved ||
       state.fitMode !== fitMode ||
       (state.fitMode === 'custom' && state.scale !== scale);
     ({ currentPage, fitMode, scale } = state);
     if (!changed || !active) return;
+    if (pageMoved) offered = null;
     pending = true;
     clearTimeout(timer);
     timer = setTimeout(flushReadingPosition, DEBOUNCE_MS);
@@ -50,8 +59,9 @@ function install(): void {
 /** Write the viewer's position under this document, and the start-screen note. */
 function record(keys: PositionKeys): void {
   const { currentPage, scale, fitMode } = useViewerStore.getState();
-  setReadingPosition(keys, { page: currentPage, scale, fitMode });
-  writeNote(currentPage);
+  const page = offered ?? currentPage;
+  setReadingPosition(keys, { page, scale, fitMode });
+  writeNote(page);
 }
 
 function writeNote(page: number): void {
@@ -78,10 +88,11 @@ export function startReadingPosition(keys: PositionKeys, offeredPage?: number): 
   flushReadingPosition();
   session += 1;
   active = isContentKey(keys.fingerprint) ? keys : null;
+  offered = active && offeredPage !== undefined ? offeredPage : null;
   install();
   // Opening is enough to make this the document to continue, scrolled or not.
   // Only the note: the position itself was just read from storage.
-  if (active) writeNote(offeredPage ?? useViewerStore.getState().currentPage);
+  if (active) writeNote(offered ?? useViewerStore.getState().currentPage);
 }
 
 /** Flush and stop. Call before the stores reset or another document loads. */
@@ -89,6 +100,15 @@ export function stopReadingPosition(): void {
   flushReadingPosition();
   session += 1;
   active = null;
+  offered = null;
+}
+
+/**
+ * The offered page no longer names the same content (a page was deleted or
+ * moved before it), so stop recording it in place of the current page.
+ */
+export function forgetOfferedPage(): void {
+  offered = null;
 }
 
 /**
@@ -113,7 +133,7 @@ export function capturePositionForSave(): SavedPositionContext {
   return {
     session,
     idKey: active?.idKey ?? null,
-    position: { page: currentPage, scale, fitMode },
+    position: { page: offered ?? currentPage, scale, fitMode },
   };
 }
 

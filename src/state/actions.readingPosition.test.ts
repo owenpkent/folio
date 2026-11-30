@@ -39,6 +39,7 @@ vi.mock('@/components/common/toastStore', () => ({
 }));
 
 import { useDocumentStore } from './documentStore';
+import { setViewerElement } from './viewerElement';
 import { useViewerStore } from './viewerStore';
 import { closeDocument, loadSource } from './actions';
 
@@ -112,6 +113,58 @@ describe('resuming a remembered page', () => {
     await closeDocument();
     expect(await pageOf('a')).toBe(47);
     expect(readLastDocument()?.page).toBe(47);
+  });
+
+  it('keeps the offered page through a zoom and a save until the reader moves', async () => {
+    const path = 'C:\\docs\\a.pdf';
+    await remember('a', 47);
+    await open('a', undefined, path);
+    useViewerStore.setState({ fitMode: 'custom', scale: 2 });
+    vi.advanceTimersByTime(500);
+    expect(await pageOf('a')).toBe(47);
+    expect(readLastDocument()?.page).toBe(47);
+    expect(capturePositionForSave().position.page).toBe(47);
+    // Turning a page is the reader's answer: from then on it is where they are.
+    scrollTo(3);
+    vi.advanceTimersByTime(500);
+    expect(await pageOf('a')).toBe(3);
+    expect(capturePositionForSave().position.page).toBe(3);
+  });
+
+  it('withdraws the offer when an edit renumbers the pages', async () => {
+    await remember('a', 47);
+    await open('a');
+    const { onClick } = offerButton();
+    useDocumentStore.getState().bumpDocVersion();
+    expect(dismissToast).toHaveBeenCalledWith('toast-1');
+    onClick();
+    expect(useViewerStore.getState().currentPage).toBe(1);
+    // Nor is the old number recorded in place of where the reader is.
+    expect(capturePositionForSave().position.page).toBe(1);
+  });
+
+  it('scrolls to the top when it offers, even reopening the document on screen', async () => {
+    await remember('a', 47);
+    await open('a', RESUME);
+    useViewerStore.getState().clearPendingScroll();
+    await open('a');
+    expect(useViewerStore.getState()).toMatchObject({ currentPage: 1, pendingScrollPage: 1 });
+  });
+
+  it('gives the viewer keyboard focus after taking the offer', async () => {
+    const viewer = document.createElement('div');
+    viewer.tabIndex = 0;
+    document.body.appendChild(viewer);
+    setViewerElement(viewer);
+    try {
+      await remember('a', 47);
+      await open('a');
+      offerButton().onClick();
+      expect(document.activeElement).toBe(viewer);
+    } finally {
+      setViewerElement(null);
+      viewer.remove();
+    }
   });
 
   it('jumps straight there for Continue, announced once, without a toast', async () => {
