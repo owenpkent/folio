@@ -346,20 +346,32 @@ before a PR can merge.
   project moved to the maintained fork `eslint-plugin-jsx-a11y-x`, which
   supports eslint 10 and drops the old plugin's `es-abstract` tree.
 
-  The one override `package.json` carries today forces `minimatch` 10 to 11:
+  `package.json` carries two overrides today; read the pins there, since this
+  section only explains why each exists.
 
-  ```json
-  "overrides": { "minimatch@>=10 <11": "11.0.3" }
-  ```
-
-  Every minimatch below 11.0.1 is covered by
+  The first forces `minimatch` 10 onto a patched 11. Every minimatch below
+  11.0.1 is covered by
   [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249), but
   eslint, `@eslint/config-array`, `@typescript-eslint/typescript-estree` and
   `eslint-plugin-jsx-a11y-x` all still declare `^10`. The evidence: they only
   call `minimatch()` and `Minimatch#match`, none of them touches anything 11
   removed (`makeRe`, `Minimatch#regexp`, `AST`, `matchOne`, the `debug`
   option), and `eslint .` lints the same 306 files with the same result on
-  either version. Drop the override once those packages declare `^11`.
+  either version. 11.0.7 later fixed a second advisory (quadratic compile time
+  for long wildcards), so the pin must stay at or above it. Drop the override
+  once those packages declare `^11`.
+
+  The second forces `tar` 7 to 8. Every tar up to 8.0.1 carries open advisories
+  (symlink escapes, PAX header injection), and its only consumer is `cmake-js`,
+  pulled in by the `@jazzer.js/fuzzer` fuzzer. Tar 8 is **not** compatible with
+  `cmake-js` 8.0.0's header download: that code pipes a stream into
+  `tar.extract()`, which tar 8 no longer accepts (`dest.on is not a function`).
+  The override is still safe here because folio never runs that path: the
+  fuzzer ships prebuilt binaries for every platform it supports and has no
+  install script, and its `cmake-js` calls live only in its own build scripts.
+  If a future `@jazzer.js` adds an install-time build, or anything else starts
+  running `cmake-js` during install, this override breaks it: drop the override
+  once `cmake-js` declares tar 8.
 
   Before adding another, gather the same kind of evidence against the package's
   code yourself. If it is not that concrete, leave the PR blocked.
