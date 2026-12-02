@@ -364,7 +364,8 @@ before a PR can merge.
   The second forces `tar` 7 to 8. Every tar up to 8.0.1 carries open advisories
   (symlink escapes, PAX header injection), and its only consumer is `cmake-js`,
   pulled in by the `@jazzer.js/fuzzer` fuzzer. Tar 8 is **not** compatible with
-  `cmake-js` 8.0.0's header download: that code pipes a stream into
+  `cmake-js` 8.0.0 when it has to download Node headers that are not already
+  cached: that downloader pipes a stream into
   `tar.extract()`, which tar 8 no longer accepts (`dest.on is not a function`).
   The override is still safe here because folio never runs that path: the
   fuzzer ships prebuilt binaries for every platform it supports and has no
