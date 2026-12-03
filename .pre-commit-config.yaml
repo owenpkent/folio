@@ -6,8 +6,9 @@
 #   pre-commit run --all-files                 # one-time scan of existing tree
 #
 # After install, every `git commit` runs gitleaks against the staged diff,
-# and every `git push` runs gitleaks again as a safety net for commits made
-# with --no-verify (those skip the pre-commit hook but pre-push still fires).
+# and every `git push` scans the commits being pushed as a safety net for
+# commits made with --no-verify (those skip the pre-commit hook but pre-push
+# still fires).
 # A detected secret blocks the commit / push. If a match is a false
 # positive, add it to .gitleaksignore.
 
@@ -15,20 +16,47 @@ repos:
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.21.2
     hooks:
-      # Default stage (pre-commit): scans the staged diff. Fast.
+      # Pre-commit only: scans the staged diff. Fast.
       - id: gitleaks
-      # Pre-push: scans diff between local HEAD and remote ref. Catches
-      # commits made with `git commit --no-verify` before they leave the
-      # workstation. The closest free analog to GHAS push protection on
-      # private repos.
-      - id: gitleaks
-        name: gitleaks (pre-push)
+        stages: [pre-commit]
+
+  # Pre-push: scans the commits being pushed, not the index. The upstream hook
+  # only scans staged changes, so reusing it here would pass a secret sitting in
+  # an earlier commit whenever the index is clean. Catches commits made with
+  # `git commit --no-verify` before they leave the workstation, the closest
+  # free analog to GHAS push protection.
+  #
+  # It does not use PRE_COMMIT_FROM_REF..PRE_COMMIT_TO_REF: pre-commit passes
+  # only the first ref of a push, so a push of two branches would skip the
+  # second. Instead it scans every commit reachable from HEAD, local branches
+  # or tags that the DESTINATION remote's tracking refs do not have, which
+  # covers whatever this push can send (and, conservatively, other local
+  # branches). Only the destination is subtracted, not every remote: commits
+  # known to a fork are still new to upstream. PRE_COMMIT_REMOTE_NAME names the
+  # destination; when it is unset, or a raw URL with no tracking refs, nothing
+  # is subtracted and the whole history is scanned.
+  #
+  # --diff-merges=first-parent: git log shows no patch for a merge commit by
+  # default, so a secret added while resolving a conflict would be skipped.
+  - repo: local
+    hooks:
+      - id: gitleaks-pre-push
+        name: gitleaks (commits new to the destination)
+        language: golang
+        additional_dependencies:
+          - github.com/zricethezav/gitleaks/v8@v8.21.2
+        entry: >-
+          bash -c 'exec gitleaks git --redact --no-banner
+          --log-opts="--diff-merges=first-parent HEAD --branches --tags --not
+          ${PRE_COMMIT_REMOTE_NAME:+--remotes=$PRE_COMMIT_REMOTE_NAME/*}" .'
+        pass_filenames: false
+        always_run: true
         stages: [pre-push]
 
   # SHA-pin GitHub Actions on commit. Auto-rewrites
-  #   uses: actions/checkout@v6
+  #   uses: actions/checkout@v7
   # to
-  #   uses: actions/checkout@<sha> # v6
+  #   uses: actions/checkout@<sha> # v7
   # using the pinact tool. Defends against the class of compromise that
   # hit tj-actions/changed-files and reviewdog/action-setup in 2025.
   #
