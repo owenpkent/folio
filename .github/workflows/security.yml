@@ -29,9 +29,17 @@ jobs:
       pull-requests: write   # reviewdog posts inline PR review comments (PR runs only)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # The scanners are independent: one that fails (Semgrep cannot load its
+      # rulesets, say) fails the job but must not take the others' reports
+      # and annotations with it. Without a status function a step is skipped
+      # once any earlier step has failed, so each scanner step below runs on
+      # !cancelled() and names only what it really needs: the checkout, and
+      # for the Python tools their install.
 
       # ---- gitleaks ----
       - name: Install gitleaks
@@ -47,14 +55,19 @@ jobs:
           echo "${GL_SHA256}  gl.tgz" | sha256sum -c -
           sudo tar -xzf gl.tgz -C /usr/local/bin gitleaks
       - name: Gitleaks (SARIF)
+        id: gitleaks
         # --redact=100: the report must never hold the matched credential.
         run: gitleaks dir . --redact=100 --report-format sarif --report-path gitleaks.sarif --no-banner --exit-code 0
 
       # ---- semgrep + zizmor ----
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         with:
           python-version: "3.11"
       - name: Install semgrep + zizmor
+        id: tools
+        if: ${{ !cancelled() && steps.python.outcome == 'success' }}
         run: pip install semgrep zizmor
       # One destination only: with --sarif-output, Semgrep also prints its
       # findings, matched text included, to stdout, which the Actions log
@@ -66,6 +79,8 @@ jobs:
       # sanitizer drops the error notification, so swallowing the status
       # would publish a failed scan as a clean one.
       - name: Semgrep (SARIF)
+        id: semgrep
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: |
           semgrep scan \
             --config p/security-audit \
@@ -73,12 +88,14 @@ jobs:
             --sarif --output=semgrep.sarif \
             --metrics=off --quiet .
       - name: zizmor (workflows audit, SARIF)
-        if: hashFiles('.github/workflows/**') != ''
+        id: zizmor
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && hashFiles('.github/workflows/**') != '' }}
         run: zizmor --format sarif .github/workflows/ > zizmor.sarif || true
 
       # ---- dep audits ----
       - name: pip-audit (if Python deps present)
-        if: hashFiles('requirements.txt', 'pyproject.toml') != ''
+        id: pip
+        if: ${{ !cancelled() && steps.python.outcome == 'success' && hashFiles('requirements.txt', 'pyproject.toml') != '' }}
         run: |
           pip install pip-audit
           pip-audit -f json -o pip-audit.json || true
@@ -88,12 +105,14 @@ jobs:
       # each wrote a report that parses: an empty or broken report would
       # otherwise pass as "nothing found".
       - name: npm audit (if package.json present)
-        if: hashFiles('package.json') != ''
+        id: npm
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && hashFiles('package.json') != '' }}
         run: |
           npm audit --json > npm-audit.json || true
           python -c "import json; d = json.load(open('npm-audit.json')); assert 'vulnerabilities' in d, d.get('error')"
       - name: cargo audit (if Cargo.lock present)
-        if: hashFiles('Cargo.lock', 'src-tauri/Cargo.lock') != ''
+        id: cargo
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && hashFiles('Cargo.lock', 'src-tauri/Cargo.lock') != '' }}
         # Pinned like every other tool here: a new release that changed the
         # JSON shape would otherwise fail the check below on every run. Bump
         # it on purpose. --locked pins cargo-audit's own dependencies.
@@ -114,6 +133,13 @@ jobs:
       # the scan steps' own, so a scanner that applied but wrote no valid
       # report fails this step instead of reading as "no findings".
       #
+      # A scanner whose step failed may still have left a report that parses:
+      # Semgrep writes valid SARIF with no results when its rulesets do not
+      # load. Published, that reads as a clean scan, so the report of a step
+      # that did not succeed is passed as --failed and is not written.
+      # ("skipped" is left to --require: a scanner that applies but never ran
+      # has no report, which is already an error.)
+      #
       # Each report it does write is recorded as a step output
       # (gitleaks_sarif=true), also when the step fails over another report.
       - name: Sanitize reports
@@ -124,12 +150,25 @@ jobs:
           NEED_NPM: ${{ hashFiles('package.json') != '' }}
           NEED_CARGO: ${{ hashFiles('Cargo.lock', 'src-tauri/Cargo.lock') != '' }}
           NEED_PIP: ${{ hashFiles('requirements.txt', 'pyproject.toml') != '' }}
+          OUTCOMES: >-
+            gitleaks.sarif=${{ steps.gitleaks.outcome }}
+            semgrep.sarif=${{ steps.semgrep.outcome }}
+            zizmor.sarif=${{ steps.zizmor.outcome }}
+            npm-audit.json=${{ steps.npm.outcome }}
+            cargo-audit.json=${{ steps.cargo.outcome }}
+            pip-audit.json=${{ steps.pip.outcome }}
         run: |
           need=(--require gitleaks.sarif --require semgrep.sarif)
           [ "$NEED_ZIZMOR" = true ] && need+=(--require zizmor.sarif)
           [ "$NEED_NPM" = true ] && need+=(--require npm-audit.json)
           [ "$NEED_CARGO" = true ] && need+=(--require cargo-audit.json)
           [ "$NEED_PIP" = true ] && need+=(--require pip-audit.json)
+          for pair in $OUTCOMES; do
+            case "${pair#*=}" in
+              success|skipped) ;;
+              *) need+=(--failed "${pair%%=*}") ;;
+            esac
+          done
           python .github/scripts/sanitize_reports.py "$RUNNER_TEMP/security-reports" "${need[@]}"
 
       # ---- reviewdog PR-inline comments ----
@@ -210,9 +249,11 @@ jobs:
     name: Open issues for new findings
     runs-on: ubuntu-latest
     needs: [scan, scorecard]
-    # !cancelled(): Scorecard is optional, so its failure must not skip this
-    # job (without a status function, a failed need does). The scan is not.
-    if: ${{ !cancelled() && needs.scan.result == 'success' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    # !cancelled(): without a status function a failed need skips this job.
+    # Scorecard is optional. A failed scan still uploads the reports of the
+    # scanners that worked, and those findings are filed; the job then fails
+    # over the report that is missing, so the failure stays visible here too.
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     permissions:
       contents: read
       issues: write   # files GitHub issues for new high/critical findings

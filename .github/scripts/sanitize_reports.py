@@ -43,7 +43,12 @@ report must exist and sanitize, or the script exits non-zero: a scanner that
 crashed before writing anything must not read as "no findings". A REPORT that
 is not required and does not exist is skipped (its scan does not apply).
 
-    python sanitize_reports.py OUT_DIR [--require NAME ...] REPORT [REPORT ...]
+A report named with --failed is one whose scanner step did not succeed. It is
+never written, whatever it holds, and the script exits non-zero: a failed
+scanner can leave a report that parses and has no results (Semgrep does when
+its rulesets do not load), and published it would read as a clean scan.
+
+    python sanitize_reports.py OUT_DIR [--require NAME ...] [--failed NAME ...] REPORT [REPORT ...]
 """
 
 from __future__ import annotations
@@ -177,6 +182,8 @@ def main(argv: "list[str]") -> int:
     parser.add_argument("out_dir", type=Path)
     parser.add_argument("reports", nargs="*")
     parser.add_argument("--require", action="append", default=[], metavar="NAME")
+    parser.add_argument("--failed", action="append", default=[], metavar="NAME",
+                        help="a report whose scanner step failed: never published")
     # Intermixed: reports may come after --require options (argparse otherwise
     # rejects them on Python 3.11).
     args = parser.parse_intermixed_args(argv)
@@ -187,12 +194,17 @@ def main(argv: "list[str]") -> int:
         return 2
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    names = list(dict.fromkeys([*args.reports, *args.require]))
+    names = list(dict.fromkeys([*args.reports, *args.require, *args.failed]))
     required = set(args.require)
+    broken = set(args.failed)
     written: "list[str]" = []
     failed = 0
     for name in names:
         src = Path(name)
+        if name in broken:
+            print(f"::error::{name} was not published: its scanner failed")
+            failed += 1
+            continue
         if not src.exists():
             if name in required:
                 print(f"::error::{name} is missing: its scanner applies but wrote no report")
