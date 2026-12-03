@@ -228,4 +228,5 @@ jobs:
         run: |
           extra=()
           [ "$SCORECARD_OK" = true ] && extra+=(--extra artifacts/scorecard)
-          python .github/scripts/file_security_issues.py artifacts/security-reports             --require gitleaks.sarif --require semgrep.sarif "${extra[@]}"
+          python .github/scripts/file_security_issues.py artifacts/security-reports \
+            --require gitleaks.sarif --require semgrep.sarif "${extra[@]}"
