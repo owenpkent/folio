@@ -39,8 +39,10 @@ repos:
   # Only the destination is subtracted, not every remote: commits known to a
   # fork are still new to upstream. PRE_COMMIT_REMOTE_NAME names the
   # destination; when it is unset (a manual `pre-commit run --hook-stage
-  # pre-push`), or a raw URL with no tracking refs, nothing is subtracted and
-  # the whole history is scanned.
+  # pre-push`), or is not a configured remote (a push straight to a URL or a
+  # path, which has no tracking refs), nothing is subtracted and the whole
+  # history is scanned. Only a configured remote's name goes into the
+  # options: a path can hold spaces, which would split into stray arguments.
   #
   # The script builds the revision list with single spaces and nothing
   # trailing, because gitleaks splits --log-opts on spaces and hands an empty
@@ -74,6 +76,7 @@ repos:
           opts="--diff-merges=remerge HEAD --branches --tags";
           [ -n "$PRE_COMMIT_TO_REF" ] && opts="$opts $PRE_COMMIT_TO_REF";
           [ -n "$PRE_COMMIT_REMOTE_NAME" ] &&
+          git config --get "remote.$PRE_COMMIT_REMOTE_NAME.url" >/dev/null &&
           opts="$opts --not --remotes=$PRE_COMMIT_REMOTE_NAME/*";
           git log -1 --format= $opts >/dev/null || exit 1;
           exec gitleaks git --redact --verbose --no-banner --log-opts="$opts" .'

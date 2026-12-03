@@ -58,6 +58,8 @@ FOOTER = "\n\n---\n_Auto-filed by the security workflow._"
 MARKER_TAG = "security-workflow advisory-ids:"
 MARKER_RE = re.compile(r"<!-- security-workflow advisory-ids: ([^<>]*?) -->")
 BOT_LOGINS = {"github-actions", "github-actions[bot]", "app/github-actions"}
+ISSUE_FIELDS = "number,title,state,stateReason,author,body,comments"
+COMMENTS_PAGE = 100  # comments per issue that `gh issue list` returns
 # How a closed issue was closed. These reasons are a person's triage (a false
 # positive, an accepted risk) and keep a SARIF finding's issue closed; any
 # other reason, "completed" included, claims a fix.
@@ -95,6 +97,11 @@ def sarif_findings(path: Path) -> "list[Finding]":
         driver = (run.get("tool") or {}).get("driver") or {}
         rules = {r.get("id"): r for r in (driver.get("rules") or [])}
         for res in run.get("results", []):
+            # The sanitizer already leaves out results suppressed in source;
+            # this covers SARIF that did not pass through it (Scorecard's).
+            marks = res.get("suppressions")
+            if marks and all((m or {}).get("status", "accepted") == "accepted" for m in marks):
+                continue
             rule_id = res.get("ruleId", "?")
             rule = rules.get(rule_id) or {}
             props = rule.get("properties") or {}
@@ -298,8 +305,7 @@ def main() -> int:
         gh("label", "create", name, "--color", color, "--description", description, "--force")
     # All states, so a finding closed as triaged is not filed again every night.
     listing = gh("issue", "list", "--state", "all", "--label", "security-finding",
-                 "--json", "number,title,state,stateReason,author,body,comments",
-                 "-L", "2000")
+                 "--json", ISSUE_FIELDS, "-L", "2000")
     # Several issues can share a title. An open one wins, then the newest,
     # which gh lists first.
     issues: "dict[str, dict]" = {}
@@ -331,6 +337,11 @@ def main() -> int:
                     gh("issue", "reopen", number, "--comment", REOPEN_NOTE + FOOTER)
                     updated += 1
                 continue
+            # The listing holds only an issue's first 100 comments. On a full
+            # page the markers of later comments are out of sight, and their
+            # ids would be added again every night: `issue view` reads them all.
+            if len(issue.get("comments") or []) >= COMMENTS_PAGE:
+                issue = json.loads(gh("issue", "view", number, "--json", ISSUE_FIELDS))
             known = recorded_ids(issue)
             new = {i: line for i, line in f.ids.items() if i not in known}
             if not new:

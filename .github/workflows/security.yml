@@ -59,13 +59,19 @@ jobs:
       # One destination only: with --sarif-output, Semgrep also prints its
       # findings, matched text included, to stdout, which the Actions log
       # keeps. --output sends the SARIF to the file and nothing to stdout.
+      #
+      # The exit status is not ignored. Without --error, findings exit 0, so
+      # non-zero means the scan itself failed (the rulesets did not load,
+      # say). Semgrep still writes valid SARIF with no results then, and the
+      # sanitizer drops the error notification, so swallowing the status
+      # would publish a failed scan as a clean one.
       - name: Semgrep (SARIF)
         run: |
           semgrep scan \
             --config p/security-audit \
             --config p/secrets \
             --sarif --output=semgrep.sarif \
-            --metrics=off --quiet . || true
+            --metrics=off --quiet .
       - name: zizmor (workflows audit, SARIF)
         if: hashFiles('.github/workflows/**') != ''
         run: zizmor --format sarif .github/workflows/ > zizmor.sarif || true
@@ -107,6 +113,9 @@ jobs:
       # Every scanner that applies is required: the conditions below mirror
       # the scan steps' own, so a scanner that applied but wrote no valid
       # report fails this step instead of reading as "no findings".
+      #
+      # Each report it does write is recorded as a step output
+      # (gitleaks_sarif=true), also when the step fails over another report.
       - name: Sanitize reports
         id: sanitize
         if: always()
@@ -127,8 +136,9 @@ jobs:
       # !cancelled(): a failed dep audit above (a registry error, say) must
       # not cost the pull request its inline comments on a secret or a Semgrep
       # hit. Without a status function these steps are skipped once any
-      # earlier step has failed. They still need the sanitizer to have
-      # succeeded, since they read only its output.
+      # earlier step has failed. Each reporter needs only its own report to
+      # have been sanitized, not the whole step to have succeeded: an empty
+      # cargo audit fails the sanitizer after it has written the SARIF.
       - name: Install reviewdog
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: |
@@ -139,21 +149,21 @@ jobs:
           echo "${RD_SHA256}  rd.tgz" | sha256sum -c -
           sudo tar -xzf rd.tgz -C /usr/local/bin reviewdog
       - name: "reviewdog: gitleaks"
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.sanitize.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.sanitize.outputs.gitleaks_sarif == 'true' }}
         env: { REVIEWDOG_GITHUB_API_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
           f="$RUNNER_TEMP/security-reports/gitleaks.sarif"
           [ -f "$f" ] || exit 0
           reviewdog -f=sarif -name=gitleaks -reporter=github-pr-review -level=warning < "$f" || true
       - name: "reviewdog: semgrep"
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.sanitize.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.sanitize.outputs.semgrep_sarif == 'true' }}
         env: { REVIEWDOG_GITHUB_API_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
           f="$RUNNER_TEMP/security-reports/semgrep.sarif"
           [ -f "$f" ] || exit 0
           reviewdog -f=sarif -name=semgrep -reporter=github-pr-review -level=warning < "$f" || true
       - name: "reviewdog: zizmor"
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.sanitize.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.sanitize.outputs.zizmor_sarif == 'true' }}
         env: { REVIEWDOG_GITHUB_API_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
           f="$RUNNER_TEMP/security-reports/zizmor.sarif"
