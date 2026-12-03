@@ -13,10 +13,15 @@ Issues are matched by title under the `security-finding` label, in any state,
 so a closed one is not filed a second time. What a closed issue means depends
 on the finding:
 
-- a SARIF result whose issue was closed as "not planned" (or as a duplicate)
-  is triaged, a false positive or an accepted risk, and stays closed. Closed
-  any other way ("completed") it claimed a fix, so if the scan reports the
-  result again the issue is reopened with a comment;
+- a SARIF result whose issue was closed as "completed" claimed a fix, so if
+  the scan reports the result again the issue is reopened with a comment.
+  Closed any other way ("not planned", a duplicate, or with no reason) it is
+  triaged, a false positive or an accepted risk, and stays closed. This holds
+  only for issues whose body carries the REOPEN_TAG marker, which issues are
+  filed with since the rule was introduced. Before that, closing a SARIF
+  issue in any way triaged it, so an older issue stays closed however it was
+  closed: an upgraded workflow must not reopen every false positive someone
+  closed with the plain Close button;
 - a package's issue stays closed, however it was closed, until a new advisory
   appears for that package. Then it is reopened and the new ids are added as
   a comment.
@@ -48,7 +53,9 @@ import json
 import re
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
+from typing import Any
 
 LABELS = {
     "security-finding": ("b60205", "Found by the security workflow"),
@@ -64,10 +71,14 @@ MARKER_RE = re.compile(r"<!-- security-workflow advisory-ids: ([^<>]*?) -->")
 BOT_LOGINS = {"github-actions", "github-actions[bot]", "app/github-actions"}
 ISSUE_FIELDS = "number,title,state,stateReason,author,body,comments"
 COMMENTS_PAGE = 100  # comments per issue that `gh issue list` returns
-# How a closed issue was closed. These reasons are a person's triage (a false
-# positive, an accepted risk) and keep a SARIF finding's issue closed; any
-# other reason, "completed" included, claims a fix.
-TRIAGED_REASONS = {"NOT_PLANNED", "DUPLICATE"}
+# How a closed issue was closed. Only "completed" claims a fix and lets a SARIF
+# finding's issue be reopened; any other reason, or none (issues closed before
+# GitHub recorded reasons), is a person's triage and keeps it closed.
+FIXED_REASONS = {"COMPLETED"}
+# Written into the body of every SARIF issue filed under that rule. An issue
+# without it predates the rule, when any close meant triaged, and is never
+# reopened, so upgrading the workflow does not reopen old false positives.
+REOPEN_TAG = "<!-- security-workflow reopen-if-reported-after-fix -->"
 REOPEN_NOTE = (
     "The scan reports this finding again, so the issue was reopened: either it "
     "was not fixed, or a new one sits at the same file and line.\n\n"
@@ -93,9 +104,30 @@ class Advisory:
         self.line = line
 
 
+def is_suppressed(res: dict) -> bool:
+    """Identical to sanitize_reports.is_suppressed (the scripts ship separately,
+    so it is copied, not imported; tests check the two agree).
+
+    Every suppression must be an object with kind "inSource" or "external" and
+    a status that is accepted or missing. A malformed entry leaves the result a
+    finding rather than hiding it.
+    """
+    marks = res.get("suppressions")
+    return (
+        isinstance(marks, list)
+        and bool(marks)
+        and all(
+            isinstance(m, dict)
+            and m.get("kind") in ("inSource", "external")
+            and m.get("status", "accepted") == "accepted"
+            for m in marks
+        )
+    )
+
+
 def sarif_findings(path: Path) -> "list[Finding]":
     data = json.loads(path.read_text(encoding="utf-8"))
-    tool = path.stem
+    tool = path.stem.lower()
     found = []
     for run in data.get("runs", []):
         driver = (run.get("tool") or {}).get("driver") or {}
@@ -103,8 +135,7 @@ def sarif_findings(path: Path) -> "list[Finding]":
         for res in run.get("results", []):
             # The sanitizer already leaves out results suppressed in source;
             # this covers SARIF that did not pass through it (Scorecard's).
-            marks = res.get("suppressions")
-            if marks and all((m or {}).get("status", "accepted") == "accepted" for m in marks):
+            if is_suppressed(res):
                 continue
             rule_id = res.get("ruleId", "?")
             rule = rules.get(rule_id) or {}
@@ -140,6 +171,23 @@ def sarif_findings(path: Path) -> "list[Finding]":
     return found
 
 
+def text_field(value: Any, what: str, default: "str | None" = None) -> str:
+    """A non-empty string, or one unreadable report (never a crash in grouping).
+
+    Missing falls back to `default` when there is one. Anything else that is
+    not a non-empty string raises ValueError, which collect() attributes to
+    the report it came from.
+    """
+    if value is None and default is not None:
+        return default
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{what} is not a non-empty string: {value!r:.60}")
+    return value
+
+
+GHSA_RE = re.compile(r"GHSA(-[0-9a-z]+)+", re.IGNORECASE)
+
+
 def npm_advisories(path: Path) -> "list[Advisory]":
     data = json.loads(path.read_text(encoding="utf-8"))
     if "vulnerabilities" not in data:
@@ -156,9 +204,26 @@ def npm_advisories(path: Path) -> "list[Advisory]":
             if severity not in NPM_SEVERITIES:
                 continue
             url = via.get("url") or ""
-            advisory_id = url.rsplit("/", 1)[-1] if url else str(via.get("source", "?"))
+            if not isinstance(url, str):
+                raise ValueError(f"advisory url of {name} is not a string")
+            # A GHSA id in the URL's last path segment keeps the id markers of
+            # already-filed issues stable. Otherwise npm 7+ `source` (a stable,
+            # distinct number). With neither, the URL's normalized path plus
+            # query (never the host), so `advisory?id=1` and `advisory?id=2`
+            # differ. None of these: text_field rejects it.
+            parts = urllib.parse.urlsplit(url.strip())
+            segments = [x for x in parts.path.split("/") if x]
+            if segments and GHSA_RE.fullmatch(segments[-1]):
+                advisory_id = segments[-1]
+            elif via.get("source") not in (None, ""):
+                advisory_id = str(via["source"])
+            else:
+                advisory_id = "/".join(segments)
+                if advisory_id and parts.query:
+                    advisory_id += "?" + parts.query
             line = f"{severity}: {via.get('title', '')} (`{via.get('range', '?')}`) {url}".strip()
-            found.append(Advisory("npm", via.get("name") or name, advisory_id, line))
+            package = text_field(via.get("name") or name, "npm package name")
+            found.append(Advisory("npm", package, text_field(advisory_id, "npm advisory id"), line))
     return found
 
 
@@ -173,7 +238,8 @@ def cargo_advisories(path: Path) -> "list[Advisory]":
         adv = item.get("advisory") or {}
         pkg = item.get("package") or {}
         line = f"{adv.get('title', '')} (locked `{pkg.get('version')}`) {adv.get('url') or ''}".strip()
-        found.append(Advisory("cargo", pkg.get("name", "?"), adv.get("id", "?"), line))
+        found.append(Advisory("cargo", text_field(pkg.get("name"), "cargo package name", "?"),
+                              text_field(adv.get("id"), "cargo advisory id", "?"), line))
     return found
 
 
@@ -182,8 +248,12 @@ def pip_advisories(path: Path) -> "list[Advisory]":
     found = []
     for dep in data.get("dependencies") or []:
         for vuln in dep.get("vulns") or []:
-            line = f"installed `{dep.get('version')}`, fixed in {vuln.get('fix_versions')}"
-            found.append(Advisory("pip", dep.get("name", "?"), vuln.get("id", "?"), line))
+            version = dep.get("version")
+            if version is not None and not isinstance(version, str):
+                raise ValueError(f"version of {dep.get('name')!r:.60} is not a string")
+            line = f"installed `{version}`, fixed in {vuln.get('fix_versions')}"
+            found.append(Advisory("pip", text_field(dep.get("name"), "pip package name"),
+                                  text_field(vuln.get("id"), "pip advisory id"), line))
     return found
 
 
@@ -245,13 +315,17 @@ def collect(reports: Path, required: "list[str] | None" = None,
     advisories: "list[Advisory]" = []
     paths, errors = listed_reports(reports, required or [])
     for folder in extra or []:
-        paths += sorted(folder.rglob("*.sarif"))
+        paths += sorted(p for p in folder.rglob("*") if p.suffix.lower() == ".sarif")
     for path in paths:
         try:
-            if path.suffix == ".sarif":
+            # Dispatch case-insensitively, as the sanitizer does. A listed
+            # report that matches nothing is an error, never silently skipped.
+            if path.suffix.lower() == ".sarif":
                 findings.extend(sarif_findings(path))
-            elif path.name in ADVISORY_READERS:
-                advisories.extend(ADVISORY_READERS[path.name](path))
+            elif path.name.lower() in ADVISORY_READERS:
+                advisories.extend(ADVISORY_READERS[path.name.lower()](path))
+            else:
+                raise ValueError("not a recognised report name")
         except (ValueError, OSError, AttributeError, TypeError, KeyError) as error:
             # A report of the wrong shape (a list where an object belongs, a
             # null run) is one unreadable report, not a reason to file nothing
@@ -266,6 +340,24 @@ def marker(ids: "set[str] | dict[str, str]") -> str:
     return f"\n\n<!-- {MARKER_TAG} {' '.join(sorted(ids))} -->"
 
 
+def bot_texts(issue: dict) -> "list[str]":
+    """The issue body, if the workflow opened the issue, and its own comments."""
+    texts = []
+    if ((issue.get("author") or {}).get("login") or "") in BOT_LOGINS:
+        texts.append(issue.get("body") or "")
+    for comment in issue.get("comments") or []:
+        if ((comment.get("author") or {}).get("login") or "") in BOT_LOGINS:
+            texts.append(comment.get("body") or "")
+    return texts
+
+
+def reopens_after_fix(issue: dict) -> bool:
+    """A closed SARIF issue is reopened only if it was closed as fixed and was
+    filed under that rule (REOPEN_TAG in the workflow's own text)."""
+    reason = (issue.get("stateReason") or "").upper()
+    return reason in FIXED_REASONS and any(REOPEN_TAG in t for t in bot_texts(issue))
+
+
 def recorded_ids(issue: dict) -> "set[str]":
     """Advisory ids this workflow has already recorded on an issue.
 
@@ -273,14 +365,8 @@ def recorded_ids(issue: dict) -> "set[str]":
     wrote (the issue body when the workflow opened it, and its own comments),
     so a person mentioning an advisory id in discussion never counts as filed.
     """
-    texts = []
-    if ((issue.get("author") or {}).get("login") or "") in BOT_LOGINS:
-        texts.append(issue.get("body") or "")
-    for comment in issue.get("comments") or []:
-        if ((comment.get("author") or {}).get("login") or "") in BOT_LOGINS:
-            texts.append(comment.get("body") or "")
     ids: "set[str]" = set()
-    for text in texts:
+    for text in bot_texts(issue):
         for match in MARKER_RE.finditer(text):
             ids.update(match.group(1).split())
     return ids
@@ -319,8 +405,12 @@ def main() -> int:
                  "--json", ISSUE_FIELDS, "-L", "2000")
     # Several issues can share a title. An open one wins, then the newest,
     # which gh lists first.
+    # Every issue with a title is kept in `siblings`: the ids the workflow
+    # recorded on a closed one count as filed too.
     issues: "dict[str, dict]" = {}
+    siblings: "dict[str, list[dict]]" = {}
     for i in json.loads(listing or "[]"):
+        siblings.setdefault(i["title"], []).append(i)
         current = issues.get(i["title"])
         if current is None or (current.get("state") != "OPEN" and i.get("state") == "OPEN"):
             issues[i["title"]] = i
@@ -330,7 +420,7 @@ def main() -> int:
         issue = issues.get(f.title)
         try:
             if issue is None:
-                body = f.body + FOOTER + (marker(f.ids) if f.ids else "")
+                body = f.body + FOOTER + (marker(f.ids) if f.ids else "\n\n" + REOPEN_TAG)
                 gh("issue", "create", "--title", f.title, "--body", body,
                    "--label", ",".join(LABELS))
                 opened += 1
@@ -342,18 +432,22 @@ def main() -> int:
                 # issue cannot tell this finding from the one it was closed
                 # for. Closed as fixed and reported again means it is not
                 # fixed, or a new one sits in the same place: reopen. Closed
-                # as triaged stays closed.
-                reason = (issue.get("stateReason") or "").upper()
-                if closed and reason not in TRIAGED_REASONS:
+                # as triaged, or filed before this rule, stays closed.
+                if closed and reopens_after_fix(issue):
                     gh("issue", "reopen", number, "--comment", REOPEN_NOTE + FOOTER)
                     updated += 1
                 continue
             # The listing holds only an issue's first 100 comments. On a full
             # page the markers of later comments are out of sight, and their
             # ids would be added again every night: `issue view` reads them all.
-            if len(issue.get("comments") or []) >= COMMENTS_PAGE:
-                issue = json.loads(gh("issue", "view", number, "--json", ISSUE_FIELDS))
-            known = recorded_ids(issue)
+            # Done for every issue sharing the title, since ids recorded on a
+            # closed sibling are filed already.
+            known: "set[str]" = set()
+            for sibling in siblings[f.title]:
+                if len(sibling.get("comments") or []) >= COMMENTS_PAGE:
+                    sibling = json.loads(
+                        gh("issue", "view", str(sibling["number"]), "--json", ISSUE_FIELDS))
+                known |= recorded_ids(sibling)
             new = {i: line for i, line in f.ids.items() if i not in known}
             if not new:
                 continue
