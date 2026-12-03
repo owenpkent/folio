@@ -133,12 +133,17 @@ jobs:
       # the scan steps' own, so a scanner that applied but wrote no valid
       # report fails this step instead of reading as "no findings".
       #
-      # A scanner whose step failed may still have left a report that parses:
-      # Semgrep writes valid SARIF with no results when its rulesets do not
-      # load. Published, that reads as a clean scan, so the report of a step
-      # that did not succeed is passed as --failed and is not written.
-      # ("skipped" is left to --require: a scanner that applies but never ran
-      # has no report, which is already an error.)
+      # A report is published only if its own scanner step succeeded; any
+      # other outcome passes it as --failed and it is not written, whatever is
+      # on disk. A failed step may have left a report that parses: Semgrep
+      # writes valid SARIF with no results when its rulesets do not load. A
+      # skipped step (its tools did not install) wrote nothing, but a file of
+      # that name may sit in the checkout. Either would read as this run's
+      # scan. A scanner that does not apply is not named at all, so nothing
+      # of its name is read.
+      #
+      # The sanitizer also writes the list of required reports (REQUIRED)
+      # next to the MANIFEST, so the issue filer knows what this run owed.
       #
       # Each report it does write is recorded as a step output
       # (gitleaks_sarif=true), also when the step fails over another report.
@@ -150,25 +155,25 @@ jobs:
           NEED_NPM: ${{ hashFiles('package.json') != '' }}
           NEED_CARGO: ${{ hashFiles('Cargo.lock', 'src-tauri/Cargo.lock') != '' }}
           NEED_PIP: ${{ hashFiles('requirements.txt', 'pyproject.toml') != '' }}
-          OUTCOMES: >-
-            gitleaks.sarif=${{ steps.gitleaks.outcome }}
-            semgrep.sarif=${{ steps.semgrep.outcome }}
-            zizmor.sarif=${{ steps.zizmor.outcome }}
-            npm-audit.json=${{ steps.npm.outcome }}
-            cargo-audit.json=${{ steps.cargo.outcome }}
-            pip-audit.json=${{ steps.pip.outcome }}
+          RAN_GITLEAKS: ${{ steps.gitleaks.outcome }}
+          RAN_SEMGREP: ${{ steps.semgrep.outcome }}
+          RAN_ZIZMOR: ${{ steps.zizmor.outcome }}
+          RAN_NPM: ${{ steps.npm.outcome }}
+          RAN_CARGO: ${{ steps.cargo.outcome }}
+          RAN_PIP: ${{ steps.pip.outcome }}
         run: |
-          need=(--require gitleaks.sarif --require semgrep.sarif)
-          [ "$NEED_ZIZMOR" = true ] && need+=(--require zizmor.sarif)
-          [ "$NEED_NPM" = true ] && need+=(--require npm-audit.json)
-          [ "$NEED_CARGO" = true ] && need+=(--require cargo-audit.json)
-          [ "$NEED_PIP" = true ] && need+=(--require pip-audit.json)
-          for pair in $OUTCOMES; do
-            case "${pair#*=}" in
-              success|skipped) ;;
-              *) need+=(--failed "${pair%%=*}") ;;
-            esac
-          done
+          need=()
+          report() {  # NAME APPLIES OUTCOME
+            [ "$2" = true ] || return 0
+            need+=(--require "$1")
+            [ "$3" = success ] || need+=(--failed "$1")
+          }
+          report gitleaks.sarif   true           "$RAN_GITLEAKS"
+          report semgrep.sarif    true           "$RAN_SEMGREP"
+          report zizmor.sarif     "$NEED_ZIZMOR" "$RAN_ZIZMOR"
+          report npm-audit.json   "$NEED_NPM"    "$RAN_NPM"
+          report cargo-audit.json "$NEED_CARGO"  "$RAN_CARGO"
+          report pip-audit.json   "$NEED_PIP"    "$RAN_PIP"
           python .github/scripts/sanitize_reports.py "$RUNNER_TEMP/security-reports" "${need[@]}"
 
       # ---- reviewdog PR-inline comments ----
@@ -252,7 +257,8 @@ jobs:
     # !cancelled(): without a status function a failed need skips this job.
     # Scorecard is optional. A failed scan still uploads the reports of the
     # scanners that worked, and those findings are filed; the job then fails
-    # over the report that is missing, so the failure stays visible here too.
+    # over each report the scan owed (its REQUIRED list) and did not publish,
+    # so the gap in coverage stays visible here too.
     if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     permissions:
       contents: read
@@ -282,8 +288,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SCORECARD_OK: ${{ steps.scorecard.outcome == 'success' }}
-        # Reads only the reports the scan's MANIFEST lists, and requires the
-        # scanners that always run; files from SARIF and the npm, cargo and pip
+        # Reads only the reports the scan's MANIFEST lists, and requires every
+        # report on the scan's REQUIRED list as well as the scanners that
+        # always run; files from SARIF and the npm, cargo and pip
         # audit JSON; creates its labels; and fails if a report is missing or
         # unreadable or an issue cannot be filed.
         run: |

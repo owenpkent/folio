@@ -28,7 +28,9 @@ valid JSON: npm prints the registry's response, headers and body included,
 which is not a report and must not be published as one.
 
 Only sanitized output is written to OUT_DIR, together with a MANIFEST listing
-every report written. OUT_DIR must be new or empty, so nothing that was there
+every report written and a REQUIRED list of every report named with
+--require, written or not, so a reader of the folder can tell what the run
+owed from what it produced. OUT_DIR must be new or empty, so nothing that was there
 before (a stray file in a checkout, say) can ride along: the workflow points
 it at a fresh folder under the runner's temp directory and uploads that
 folder and nothing else. A report that fails to sanitize is never written;
@@ -44,9 +46,11 @@ crashed before writing anything must not read as "no findings". A REPORT that
 is not required and does not exist is skipped (its scan does not apply).
 
 A report named with --failed is one whose scanner step did not succeed. It is
-never written, whatever it holds, and the script exits non-zero: a failed
-scanner can leave a report that parses and has no results (Semgrep does when
-its rulesets do not load), and published it would read as a clean scan.
+never read or written, whatever is on disk, and the script exits non-zero. A
+failed scanner can leave a report that parses and has no results (Semgrep
+does when its rulesets do not load), and a scanner that never ran can find a
+file of its report's name already in the checkout: published, either would
+read as this run's scan.
 
     python sanitize_reports.py OUT_DIR [--require NAME ...] [--failed NAME ...] REPORT [REPORT ...]
 """
@@ -202,7 +206,7 @@ def main(argv: "list[str]") -> int:
     for name in names:
         src = Path(name)
         if name in broken:
-            print(f"::error::{name} was not published: its scanner failed")
+            print(f"::error::{name} was not published: its scanner did not succeed")
             failed += 1
             continue
         if not src.exists():
@@ -230,6 +234,7 @@ def main(argv: "list[str]") -> int:
             print(f"::error::{src.name} could not be sanitized and was not published: {error}")
             failed += 1
     (out_dir / "MANIFEST").write_text("".join(f"{n}\n" for n in written), encoding="utf-8")
+    (out_dir / "REQUIRED").write_text("".join(f"{n}\n" for n in args.require), encoding="utf-8")
     record_outputs(written)
     return 1 if failed else 0
 

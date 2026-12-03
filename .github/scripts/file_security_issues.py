@@ -25,8 +25,12 @@ Which ids were filed is read from machine-readable markers in the workflow's
 own issue bodies and comments, never from what people write.
 
 The scan job's reports are required: a missing MANIFEST, a report it lists
-that is absent, or a --require report it does not list is an error rather
-than "nothing found". Only the files the MANIFEST lists are read from the
+that is absent, or a required report it does not list is an error rather
+than "nothing found". Required are the --require names and every name on the
+scan's own REQUIRED list, which the sanitizer writes beside the MANIFEST: the
+scanners that applied to that run, whether or not their reports made it. So
+when one scanner failed, the findings of the others are still filed, and the
+gap is reported. Only the files the MANIFEST lists are read from the
 reports folder; --extra folders (Scorecard, passed only when its download
 verified) are read for SARIF.
 
@@ -213,7 +217,8 @@ def listed_reports(reports: Path, required: "list[str]") -> "tuple[list[Path], l
     Only listed files are read: anything else in the folder was not written by
     the sanitizer and is ignored. A missing MANIFEST, a listed file that is
     absent, or a required report the MANIFEST does not list is an error, so an
-    empty or partial download never reads as "clean".
+    empty or partial download never reads as "clean". Required means named by
+    the caller or on the scan's REQUIRED list.
     """
     manifest = reports / "MANIFEST"
     if not manifest.is_file():
@@ -221,8 +226,14 @@ def listed_reports(reports: Path, required: "list[str]") -> "tuple[list[Path], l
     names = manifest.read_text(encoding="utf-8").split()
     errors = [f"{reports / n}: listed in MANIFEST but missing" for n in names
               if not (reports / n).is_file()]
-    errors += [f"{reports / n}: required but not in MANIFEST" for n in required
-               if n not in names]
+    # What the scan owed: the sanitizer's own list, on top of the caller's.
+    owed = reports / "REQUIRED"
+    if owed.is_file():
+        required = list(dict.fromkeys([*required, *owed.read_text(encoding="utf-8").split()]))
+    else:
+        errors.append(f"{reports}: no REQUIRED list, so which scanners applied is unknown")
+    errors += [f"{reports / n}: required but not in MANIFEST (its scanner did not succeed)"
+               for n in required if n not in names]
     return [reports / n for n in names if (reports / n).is_file()], errors
 
 
