@@ -9,10 +9,18 @@ worth an issue:
   against it, deduplicated by advisory id. One old transitive package can carry
   a dozen advisories, and a dozen issues for one upgrade is noise.
 
-Issues are matched by title under the `security-finding` label, in any state:
-closing one marks it triaged (fixed, or not applicable) and it is not filed
-again. If a new advisory later appears for a package that already has an
-issue, a closed issue is reopened and the new ids are added as a comment.
+Issues are matched by title under the `security-finding` label, in any state,
+so a closed one is not filed a second time. What a closed issue means depends
+on the finding:
+
+- a SARIF result whose issue was closed as "not planned" (or as a duplicate)
+  is triaged, a false positive or an accepted risk, and stays closed. Closed
+  any other way ("completed") it claimed a fix, so if the scan reports the
+  result again the issue is reopened with a comment;
+- a package's issue stays closed, however it was closed, until a new advisory
+  appears for that package. Then it is reopened and the new ids are added as
+  a comment.
+
 Which ids were filed is read from machine-readable markers in the workflow's
 own issue bodies and comments, never from what people write.
 
@@ -50,6 +58,16 @@ FOOTER = "\n\n---\n_Auto-filed by the security workflow._"
 MARKER_TAG = "security-workflow advisory-ids:"
 MARKER_RE = re.compile(r"<!-- security-workflow advisory-ids: ([^<>]*?) -->")
 BOT_LOGINS = {"github-actions", "github-actions[bot]", "app/github-actions"}
+# How a closed issue was closed. These reasons are a person's triage (a false
+# positive, an accepted risk) and keep a SARIF finding's issue closed; any
+# other reason, "completed" included, claims a fix.
+TRIAGED_REASONS = {"NOT_PLANNED", "DUPLICATE"}
+REOPEN_NOTE = (
+    "The scan reports this finding again, so the issue was reopened: either it "
+    "was not fixed, or a new one sits at the same file and line.\n\n"
+    "If it is a false positive or an accepted risk, close the issue as "
+    "**not planned** and it will stay closed."
+)
 
 
 class Finding:
@@ -77,10 +95,18 @@ def sarif_findings(path: Path) -> "list[Finding]":
         driver = (run.get("tool") or {}).get("driver") or {}
         rules = {r.get("id"): r for r in (driver.get("rules") or [])}
         for res in run.get("results", []):
-            level = (res.get("level") or "warning").lower()
             rule_id = res.get("ruleId", "?")
-            props = (rules.get(rule_id) or {}).get("properties") or {}
+            rule = rules.get(rule_id) or {}
+            props = rule.get("properties") or {}
             severity = float(props.get("security-severity") or 0)
+            # Semgrep puts the level on the rule, not on each result, so the
+            # rule's default stands in for a result that has none. Only when
+            # the rule gives no security-severity, though: Scorecard marks
+            # every rule "error" and grades them by security-severity instead.
+            level = res.get("level")
+            if not level and "security-severity" not in props:
+                level = (rule.get("defaultConfiguration") or {}).get("level")
+            level = (level or "warning").lower()
             # Gitleaks gives no severity, and any detected secret is worth an issue.
             if tool != "gitleaks" and level != "error" and severity < SARIF_MIN_SEVERITY:
                 continue
@@ -208,8 +234,11 @@ def collect(reports: Path, required: "list[str] | None" = None,
                 findings.extend(sarif_findings(path))
             elif path.name in ADVISORY_READERS:
                 advisories.extend(ADVISORY_READERS[path.name](path))
-        except (ValueError, OSError) as error:
-            errors.append(f"{path}: {error}")
+        except (ValueError, OSError, AttributeError, TypeError, KeyError) as error:
+            # A report of the wrong shape (a list where an object belongs, a
+            # null run) is one unreadable report, not a reason to file nothing
+            # from the others.
+            errors.append(f"{path}: {type(error).__name__}: {error}")
     findings.extend(by_package(advisories))
     unique = {f.title: f for f in findings}
     return list(unique.values()), errors
@@ -269,8 +298,15 @@ def main() -> int:
         gh("label", "create", name, "--color", color, "--description", description, "--force")
     # All states, so a finding closed as triaged is not filed again every night.
     listing = gh("issue", "list", "--state", "all", "--label", "security-finding",
-                 "--json", "number,title,state,author,body,comments", "-L", "2000")
-    issues = {i["title"]: i for i in json.loads(listing or "[]")}
+                 "--json", "number,title,state,stateReason,author,body,comments",
+                 "-L", "2000")
+    # Several issues can share a title. An open one wins, then the newest,
+    # which gh lists first.
+    issues: "dict[str, dict]" = {}
+    for i in json.loads(listing or "[]"):
+        current = issues.get(i["title"])
+        if current is None or (current.get("state") != "OPEN" and i.get("state") == "OPEN"):
+            issues[i["title"]] = i
 
     opened = updated = failed = 0
     for f in findings:
@@ -282,17 +318,27 @@ def main() -> int:
                    "--label", ",".join(LABELS))
                 opened += 1
                 continue
+            number = str(issue["number"])
+            closed = issue.get("state") == "CLOSED"
             if not f.ids:
+                # A SARIF title is only tool, rule, file and line, so a closed
+                # issue cannot tell this finding from the one it was closed
+                # for. Closed as fixed and reported again means it is not
+                # fixed, or a new one sits in the same place: reopen. Closed
+                # as triaged stays closed.
+                reason = (issue.get("stateReason") or "").upper()
+                if closed and reason not in TRIAGED_REASONS:
+                    gh("issue", "reopen", number, "--comment", REOPEN_NOTE + FOOTER)
+                    updated += 1
                 continue
             known = recorded_ids(issue)
             new = {i: line for i, line in f.ids.items() if i not in known}
             if not new:
                 continue
-            number = str(issue["number"])
             # Reopen first, then record the ids. If recording fails, the next
             # run still sees the ids as new and retries; if the reopen fails,
             # nothing is recorded, so the retry reopens again.
-            if issue.get("state") == "CLOSED":
+            if closed:
                 gh("issue", "reopen", number)
             lines = "\n".join(f"- {i}: {line}" for i, line in sorted(new.items()))
             gh("issue", "comment", number, "--body",

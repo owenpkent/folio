@@ -88,8 +88,11 @@ jobs:
           python -c "import json; d = json.load(open('npm-audit.json')); assert 'vulnerabilities' in d, d.get('error')"
       - name: cargo audit (if Cargo.lock present)
         if: hashFiles('Cargo.lock', 'src-tauri/Cargo.lock') != ''
+        # Pinned like every other tool here: a new release that changed the
+        # JSON shape would otherwise fail the check below on every run. Bump
+        # it on purpose. --locked pins cargo-audit's own dependencies.
         run: |
-          cargo install cargo-audit --locked --quiet
+          cargo install cargo-audit --version 0.23.0 --locked --quiet
           lock=Cargo.lock
           [ -f "$lock" ] || lock=src-tauri/Cargo.lock
           cargo audit --file "$lock" --json > cargo-audit.json || true
@@ -121,8 +124,13 @@ jobs:
           python .github/scripts/sanitize_reports.py "$RUNNER_TEMP/security-reports" "${need[@]}"
 
       # ---- reviewdog PR-inline comments ----
+      # !cancelled(): a failed dep audit above (a registry error, say) must
+      # not cost the pull request its inline comments on a secret or a Semgrep
+      # hit. Without a status function these steps are skipped once any
+      # earlier step has failed. They still need the sanitizer to have
+      # succeeded, since they read only its output.
       - name: Install reviewdog
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: |
           RD_VER=0.20.3
           # Same digest pin + transient-fault retry as the gitleaks download above.
@@ -131,21 +139,21 @@ jobs:
           echo "${RD_SHA256}  rd.tgz" | sha256sum -c -
           sudo tar -xzf rd.tgz -C /usr/local/bin reviewdog
       - name: "reviewdog: gitleaks"
-        if: github.event_name == 'pull_request' && steps.sanitize.outcome == 'success'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.sanitize.outcome == 'success' }}
         env: { REVIEWDOG_GITHUB_API_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
           f="$RUNNER_TEMP/security-reports/gitleaks.sarif"
           [ -f "$f" ] || exit 0
           reviewdog -f=sarif -name=gitleaks -reporter=github-pr-review -level=warning < "$f" || true
       - name: "reviewdog: semgrep"
-        if: github.event_name == 'pull_request' && steps.sanitize.outcome == 'success'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.sanitize.outcome == 'success' }}
         env: { REVIEWDOG_GITHUB_API_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
           f="$RUNNER_TEMP/security-reports/semgrep.sarif"
           [ -f "$f" ] || exit 0
           reviewdog -f=sarif -name=semgrep -reporter=github-pr-review -level=warning < "$f" || true
       - name: "reviewdog: zizmor"
-        if: github.event_name == 'pull_request' && steps.sanitize.outcome == 'success'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.sanitize.outcome == 'success' }}
         env: { REVIEWDOG_GITHUB_API_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
           f="$RUNNER_TEMP/security-reports/zizmor.sarif"
@@ -192,7 +200,9 @@ jobs:
     name: Open issues for new findings
     runs-on: ubuntu-latest
     needs: [scan, scorecard]
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # !cancelled(): Scorecard is optional, so its failure must not skip this
+    # job (without a status function, a failed need does). The scan is not.
+    if: ${{ !cancelled() && needs.scan.result == 'success' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     permissions:
       contents: read
       issues: write   # files GitHub issues for new high/critical findings

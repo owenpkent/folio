@@ -26,18 +26,42 @@ repos:
   # `git commit --no-verify` before they leave the workstation, the closest
   # free analog to GHAS push protection.
   #
-  # It does not use PRE_COMMIT_FROM_REF..PRE_COMMIT_TO_REF: pre-commit passes
-  # only the first ref of a push, so a push of two branches would skip the
-  # second. Instead it scans every commit reachable from HEAD, local branches
-  # or tags that the DESTINATION remote's tracking refs do not have, which
-  # covers whatever this push can send (and, conservatively, other local
-  # branches). Only the destination is subtracted, not every remote: commits
-  # known to a fork are still new to upstream. PRE_COMMIT_REMOTE_NAME names the
-  # destination; when it is unset, or a raw URL with no tracking refs, nothing
-  # is subtracted and the whole history is scanned.
+  # It does not use PRE_COMMIT_FROM_REF..PRE_COMMIT_TO_REF as the range:
+  # pre-commit passes only the first ref of a push, so a push of two branches
+  # would skip the second. Instead it scans every commit reachable from HEAD,
+  # local branches, tags or that first pushed ref (PRE_COMMIT_TO_REF) that the
+  # DESTINATION remote's tracking refs do not have. That covers an ordinary
+  # push (and, conservatively, other local branches). It does not cover the
+  # second or a later ref of one push when its commits are on no local branch
+  # or tag, such as `git push origin <sha>:a <sha>:b`: pre-commit never shows
+  # the hook those refs.
   #
-  # --diff-merges=first-parent: git log shows no patch for a merge commit by
+  # Only the destination is subtracted, not every remote: commits known to a
+  # fork are still new to upstream. PRE_COMMIT_REMOTE_NAME names the
+  # destination; when it is unset (a manual `pre-commit run --hook-stage
+  # pre-push`), or a raw URL with no tracking refs, nothing is subtracted and
+  # the whole history is scanned.
+  #
+  # The script builds the revision list with single spaces and nothing
+  # trailing, because gitleaks splits --log-opts on spaces and hands an empty
+  # piece to git as an argument, which git rejects. What gitleaks does when
+  # git fails depends on the release: 8.21.2 blocks the push without having
+  # scanned anything, 8.30.1 reports "0 commits scanned, no leaks found" and
+  # lets it through. So git gets the same arguments first, on their own: if
+  # it rejects them (a git older than 2.36 has no remerge), the push is
+  # blocked with git's own error, whatever the gitleaks version.
+  #
+  # --diff-merges=remerge: git log shows no patch for a merge commit by
   # default, so a secret added while resolving a conflict would be skipped.
+  # remerge shows only what the merge commit itself changed (the conflict
+  # resolution and any other hand edit). first-parent would show everything
+  # the merged branch brought in, under the merge commit's id, so merging the
+  # destination's own branch would report, and block on, content that is
+  # already there and that a .gitleaksignore fingerprint no longer matches.
+  #
+  # --verbose prints each finding (file, line, commit, rule, fingerprint), so
+  # a blocked push says what to fix or which fingerprint to ignore; --redact
+  # keeps the secret itself out of that output.
   - repo: local
     hooks:
       - id: gitleaks-pre-push
@@ -46,9 +70,13 @@ repos:
         additional_dependencies:
           - github.com/zricethezav/gitleaks/v8@v8.21.2
         entry: >-
-          bash -c 'exec gitleaks git --redact --no-banner
-          --log-opts="--diff-merges=first-parent HEAD --branches --tags --not
-          ${PRE_COMMIT_REMOTE_NAME:+--remotes=$PRE_COMMIT_REMOTE_NAME/*}" .'
+          bash -c 'set -f;
+          opts="--diff-merges=remerge HEAD --branches --tags";
+          [ -n "$PRE_COMMIT_TO_REF" ] && opts="$opts $PRE_COMMIT_TO_REF";
+          [ -n "$PRE_COMMIT_REMOTE_NAME" ] &&
+          opts="$opts --not --remotes=$PRE_COMMIT_REMOTE_NAME/*";
+          git log -1 --format= $opts >/dev/null || exit 1;
+          exec gitleaks git --redact --verbose --no-banner --log-opts="$opts" .'
         pass_filenames: false
         always_run: true
         stages: [pre-push]
