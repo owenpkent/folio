@@ -21,7 +21,7 @@ describe('eslint config', () => {
     );
 
     const active: Record<string, string> = {};
-    for (const [name, setting] of Object.entries(config.rules ?? {})) {
+    for (const [name, setting] of Object.entries(config?.rules ?? {})) {
       if (!name.startsWith('react-hooks/')) continue;
       const severity = Array.isArray(setting) ? setting[0] : setting;
       const label = typeof severity === 'number' ? SEVERITY[severity] : String(severity);

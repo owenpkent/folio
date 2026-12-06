@@ -93,12 +93,12 @@ describe('saveVerified', () => {
 
   it('keeps a file with object number 2147483647 reopenable (real PDF.js)', async () => {
     // bug1980958.pdf has an object this high: pdf-lib numbers new objects above
-    // the maximum, and the xref stream it writes is one PDF.js rejects.
+    // the maximum, and the xref stream it writes is one PDF.js before 6.5
+    // rejects (a 32-bit overflow). Which attempt succeeds depends on the PDF.js
+    // version; that the result reopens must not. The fallback itself is tested
+    // above.
     const pdf = await PDFDocument.load(onePagePdf(2147483647));
     expect(pdf.getPageCount()).toBe(1);
-    // The premise: the plain save really is unreadable, so passing below means
-    // the fallback did the work.
-    await expect(reopenPageCount(await pdf.save())).rejects.toThrow();
 
     const bytes = await saveVerified(pdf, 1);
 
