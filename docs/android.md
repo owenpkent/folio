@@ -5,9 +5,9 @@ app rather than rewriting it, the work the port actually requires, and what is
 deliberately left out of the first release.
 
 This is a scoping document, not a record of shipped behaviour. It was written
-against Folio 0.5 and refreshed against 1.0.1 (2026-11-26). Nothing in
-`docs/android.md` describes Android code that exists; when the work lands, the
-sections here move into [architecture.md](architecture.md),
+against Folio 0.5, refreshed against 1.0.1 (2026-11-26), and checked again on
+2026-12-18. Nothing in `docs/android.md` describes Android code that exists; when
+the work lands, the sections here move into [architecture.md](architecture.md),
 [testing.md](testing.md), and [releasing.md](releasing.md), and this file
 shrinks to a pointer.
 
@@ -36,9 +36,10 @@ there, in ways that are easy to miss:
   `staticlib`/`cdylib`/`rlib` ("the library is what Tauri's mobile targets link
   against"), and `tauri-plugin-updater` and `tauri-plugin-single-instance` are
   already gated behind `cfg(not(any(target_os = "android", target_os = "ios")))`.
-  Tauri is at 2.12 (crate 2.12.2, `@tauri-apps/api` 2.12.4, enforced by
-  `npm run check:versions`), and the deep-link plugin is 2.6.3. The other
-  plugins in use (`dialog`, `opener`, `process`) all support Android;
+  Tauri is at 2.12 (crate 2.12.2, `@tauri-apps/api` 2.12.5, enforced by
+  `npm run check:versions`), and the deep-link plugin is 2.6.3. `dialog` and
+  `opener` support Android. `process` does not, so it has to become desktop-only
+  like the updater (see [Capabilities](#4-capabilities)).
   `@tauri-apps/plugin-fs`, which the read path below needs, is not a dependency
   yet.
 - **`run()` is already the shared entry point**, carrying
@@ -54,9 +55,10 @@ there, in ways that are easy to miss:
   property a second platform needs.
 - **PDF.js is already the `legacy/build` bundle.** It is pulled from
   `legacy/` because Folio's Linux target is an older webkit2gtk, and that same
-  choice covers old Android System WebView, which is updated independently of
-  the OS and is frequently behind. This is luck rather than planning, but it
-  removes a whole class of problem.
+  choice helps with Android System WebView, which is updated independently of
+  the OS and can be behind. It has a floor, though: the 6.5.438 legacy build
+  targets Chrome 125 and later. See `minSdkVersion` under
+  [Build and toolchain](#build-and-toolchain).
 
 The identifier in `tauri.conf.json`, `app.folio.viewer`, is already a valid
 Android application ID.
@@ -75,7 +77,7 @@ that by touch, by keyboard, and with TalkBack.
 | Outline and thumbnails | Existing sidebar, in its drawer layout |
 | Links | Existing in-document and external links; external ones go through the `opener` plugin, which supports Android |
 | Auto-scroll | Existing teleprompter-style scroll with its corner play/pause, slower and faster controls, and size setting (how touch changes the size is an open question) |
-| Reading position | Existing resume at the page and zoom you left, keyed by a hash of the file's bytes (the start-screen Continue button is an open question) |
+| Reading position | Existing offer to return to the page you left, keyed by a hash of the file's bytes (the start-screen Continue button and Recent list are an open question) |
 | Dark mode | Existing themes and reading schemes |
 | Accessibility | TalkBack equivalent of the screen-reader support (see below) |
 
@@ -120,11 +122,12 @@ string. The Rust `read_document` command stays desktop-only and unchanged.
 
 Two smaller traps in the same call:
 
-- **`filters` are ignored on Android.** The plugin's own typings say
-  "Android: Extensions are not supported", so the current
-  `filters: [{ name: 'PDF', extensions: ['pdf'] }]` does nothing there and the
-  user can pick any file. Pass MIME types and set `pickerMode: 'document'`, and
-  validate the bytes rather than trusting the picker.
+- **The `pdf` filter works, but do not rely on it.** The plugin's typings say
+  "Android: Extensions are not supported", but its Android code turns a known
+  extension into a MIME type, so the current
+  `filters: [{ name: 'PDF', extensions: ['pdf'] }]` becomes `application/pdf`.
+  Set `pickerMode: 'document'`, and still validate the bytes rather than
+  trusting the picker.
 - **A `content://` URI from a provider the app does not own may still be
   unreadable**, depending on the provider and the permission granted. The open
   path needs a real error state for this, not a silent failure.
@@ -142,7 +145,7 @@ the narrower thing will silently take the desktop branch:
 | `features/updates/checkForUpdates.ts` | Calls `check()`; fails silently at launch, error-toasts on the manual path |
 | `features/updates/crashUpdate.ts` (`canSelfUpdate`, used by the crash screen in `components/common/ErrorBoundary.tsx`) | Reads `__TAURI_INTERNALS__` directly, so the crash screen would offer a self-update that cannot run. It deliberately imports no app module, so it needs its own platform check |
 | `state/documentStore.ts` | `booting: isTauri()` waits on a launch file that arrives by a different route |
-| `components/Viewer/EmptyState.tsx` | Shows a desktop-shaped open affordance, and a Continue button holding a filesystem path (see open questions) |
+| `components/Viewer/EmptyState.tsx`, and the recent files in the File menu (`components/MenuBar/MenuBar.tsx`) | Shows a desktop-shaped open affordance, plus a Continue button and a Recent list that hold filesystem paths (see open questions) |
 
 The change is to keep `isTauri()` meaning "there is a Tauri shell" and add an
 explicit platform predicate (`isDesktop()` / `isAndroid()`) for the sites
@@ -160,14 +163,20 @@ extension and the `application/pdf` MIME type for the desktop installer. Adding
 
 The file then arrives as a `RunEvent::Opened`, and `lib.rs` **already has that
 handler**: it is the branch currently gated `#[cfg(target_os = "macos")]`,
-which emits `folio:open-pdf` to the window (wired but untested on macOS). The frontend listener in
-`features/fileopen/openFromLaunch.ts` is already waiting for that event. So the
-work is to generalise the existing `Opened` branch to Android and make its
-payload a URI rather than a path, not to build a new path.
+which emits `folio:open-pdf` to the window (wired but untested on macOS). The
+work is to generalise that branch to Android, make its payload a URI rather than
+a path, and cover two cases:
 
-Note that `take_launch_file` reads `argv` and is meaningless on Android; the
-`booting` gate in `documentStore` needs to resolve through the intent route
-instead.
+- **Folio is already running.** The listener in
+  `features/fileopen/openFromLaunch.ts` receives the event, as on macOS.
+- **The PDF starts Folio.** Emitting is not enough. Tauri delivers an event only
+  to listeners that are already registered, and `openFromLaunch.ts` registers
+  its listener after startup has settled, so the file would be lost. Store the
+  URI in the `LaunchFile` state, so that `take_launch_file` returns it. Today
+  that state is filled only from `argv`, which carries nothing on Android. This
+  also lets the `booting` gate in `documentStore` resolve as it does on desktop.
+
+The macOS branch has the same cold-start gap, so one fix can serve both.
 
 ### 4. Capabilities
 
@@ -179,11 +188,14 @@ failure**, not a runtime one.
 
 Capability files take a `"platforms"` array, valid values `linux`, `macOS`,
 `windows`, `android`, `iOS`. Split `default.json` into a shared capability and a
-desktop-only one carrying `updater:default`, and add `fs:default` for the
-Android read path. Note that `process` and `deep-link` are registered
-unconditionally in `lib.rs` and do support Android, so only the updater
-permission has to move; `process:allow-restart` is merely unused there, since
-the only caller is the update flow.
+desktop-only one carrying `updater:default` and `process:allow-restart`. The
+`process` plugin does not support Android, and its only caller is the update
+flow, so move it behind the same `cfg` as the updater in `Cargo.toml` and
+`lib.rs`. `deep-link` is also registered unconditionally, and does support
+Android.
+
+For the Android read path, add `fs:allow-read-file` rather than the broader
+`fs:default`: the app only needs to read the file the user chose.
 
 ### 5. Updates
 
@@ -193,18 +205,19 @@ store build. The GitHub APK does not get them for free; see
 
 ### 6. `src-tauri/gen/` is gitignored
 
-`.gitignore` ignores `src-tauri/gen/` wholesale. `tauri android init`
-generates a full Gradle project at `src-tauri/gen/android/`, and the default
-Tauri position is that it is regenerable and can stay ignored.
+Both `.gitignore` and `src-tauri/.gitignore` ignore `src-tauri/gen/` wholesale.
+`tauri android init` generates a full Gradle project at `src-tauri/gen/android/`.
+Tauri's own app template ignores only `gen/schemas`, which leaves that project
+tracked, so ignoring it is this repository's choice rather than Tauri's default.
 
-That default does not survive contact with this project. `compileSdk` and
-`targetSdk` are hardcoded to 36 in the generated `build.gradle.kts` and are not
-exposed through `tauri.conf.json`, so changing either means hand-editing a file
-inside `gen/android/`. Signing configuration lands there too. Once anything in
+That choice will not hold here. `compileSdk` and `targetSdk` are hardcoded to 37
+in the `build.gradle.kts` that CLI 2.12.6 generates and are not exposed through
+`tauri.conf.json`, so changing either means hand-editing a file inside
+`gen/android/`. Signing configuration lands there too. Once anything in
 that tree is hand-edited it has to be committed, or the next `init` silently
 discards it.
 
-Decide this deliberately and narrow the ignore rule accordingly. Doing nothing
+Decide this deliberately and narrow both ignore rules accordingly. Doing nothing
 means the decision gets made by accident, which is the bad outcome.
 
 ### 7. Touch and accessibility
@@ -223,6 +236,11 @@ for a touch device:
   "copy address" hint appears on hover over a link, and the auto-scroll
   controls change size from a right-click. A touch device has none of the
   three, so each needs a long-press or a visible equivalent.
+- **System bars and Back.** With target SDK 35 or later, Android 15 and up draw
+  the app edge to edge, under the status and navigation bars. Folio's CSS has no
+  safe-area insets yet, so the toolbar would sit under them. The Back gesture
+  also needs a defined behaviour: close an open dialog or the sidebar first, and
+  leave the app only when nothing is open.
 - **Text selection** on a touch device uses a different interaction model than
   the mouse-driven text layer assumes.
 
@@ -237,15 +255,20 @@ Accessibility is a release gate here, so this is scope, not polish.
   `i686-linux-android`, `x86_64-linux-android`. Tauri builds all four by
   default; `tauri android build -t` narrows that.
 - `minSdkVersion` defaults to **24** and is set through
-  `bundle.android.minSdkVersion`. `compileSdk`/`targetSdk` are 36 and are not
-  configurable from `tauri.conf.json` (see above).
+  `bundle.android.minSdkVersion`. Consider 26 (Android 8): Chrome stopped
+  updating on Android 7 at version 119, below what PDF.js targets. Confirm what
+  System WebView does on the oldest version supported before settling this.
+- `compileSdk`/`targetSdk` are 37 with CLI 2.12.6 and are not configurable from
+  `tauri.conf.json` (see above). [Google Play requires
+  36](https://developer.android.com/google/play/requirements/target-sdk) or
+  higher for new apps and updates.
+- Use NDK r28 or later, which aligns native libraries to [16 KB memory
+  pages](https://developer.android.com/guide/practices/page-sizes) by default.
+  Google Play requires that of apps targeting Android 15 and up.
 - `versionCode` is derived automatically as
   `major * 1000000 + minor * 1000 + patch`, so 1.0.1 gives 1000001. The four files
   [releasing.md](releasing.md) already asks you to keep in version sync stay the
   source of truth; Android does not add a fifth.
-- `src-tauri/deny.toml` has no `[targets]` section, so the Android targets pull
-  new transitive crates (`jni`, `ndk`, and friends) into the `cargo deny`
-  licence and advisory check. Expect to widen the allow-list once.
 
 CI (`.github/workflows/ci.yml`) runs `quality`, `browser-extension`, `fuzz`,
 `e2e` (the Playwright suite, then again against a production build), and a
@@ -260,7 +283,10 @@ Both channels, which means two signing identities and one hard constraint.
 policy, and the recurring target-API deadline. Folio has no telemetry and no
 accounts, so the Data Safety form is close to empty, which is a genuine
 advantage worth not spoiling. Play delivers updates, which closes the updater
-gap for store installs.
+gap for store installs. A personal developer account created after 2023-11-13
+must first run a [closed test with at least 12 testers for 14 days in a
+row](https://support.google.com/googleplay/android-developer/answer/14151465),
+so start that well before the planned release.
 
 **GitHub Releases APK.** Sideloaded, in the same spirit as the Windows
 installer (which is EV-signed, with a separate minisign key for the updater, see
@@ -272,6 +298,13 @@ secret; that is a defensible call for a personal sideload channel and a bad one
 for anything Play-signed, so **do not reuse the Play upload key this way**. Two
 channels, two keys, and be explicit about which is which.
 
+**Developer verification.** Sideloading does not avoid Google's rules for long.
+[Android developer
+verification](https://developer.android.com/developer-verification/guides/faq)
+started in selected regions and stores on 2026-09-30 and rolls out globally in
+2027, covering apps installed directly on certified devices. Verify the
+developer identity and register the app with both signing keys before then.
+
 Because the two channels sign differently, anything that depends on the signing
 certificate has to account for both. That is the constraint below.
 
@@ -280,16 +313,14 @@ certificate has to account for both. That is the constraint below.
 The Chrome extension hands PDFs to the desktop app through `folio://open?url=`.
 That does not carry over to Android for free.
 
-`plugins.deep-link` configures only a `desktop` block (the `folio` scheme). The mobile
-block is documented as domain-based App Links (a `host` plus a
-`.well-known/assetlinks.json` served from it) in the installed plugin's own
-README, while the current online documentation also lists a `scheme` field for
-mobile. **These disagree, and the question is unresolved.** Verify it against
-the pinned plugin version on a real device before promising the hand-off on
-Android.
+`plugins.deep-link` configures only a `desktop` block (the `folio` scheme). On
+mobile, the plugin accepts a custom scheme with no `host`; only `http` and
+`https` links need one. So the configuration is
+`"mobile": [{ "scheme": ["folio"], "appLink": false }]`. This comes from the
+plugin's source and has not been tried: test it on a real device before
+promising the hand-off on Android.
 
-If App Links turn out to be the only route, they need a domain Folio controls,
-and `assetlinks.json` must list the SHA256 fingerprints of **both** signing
+Verified App Links are the alternative. They need a domain Folio controls, and `assetlinks.json` must list the SHA256 fingerprints of **both** signing
 certificates: the Play App Signing certificate and the GitHub APK keystore.
 Listing one silently breaks the other channel.
 
@@ -347,9 +378,9 @@ None of those edits are part of this document. They belong with the code.
 
 ## Open questions
 
-1. Does a custom `folio://` scheme work on Android with the pinned deep-link
-   plugin, or are verified App Links the only route? Everything about the
-   Chrome hand-off on Android depends on the answer.
+1. Does the custom `folio://` scheme, which the deep-link plugin accepts, work
+   from Chrome on a real Android device? The Chrome hand-off on Android depends
+   on the answer.
 2. Is `src-tauri/gen/android/` committed or regenerated? Hand-editing
    `compileSdk`/`targetSdk` or signing config forces the first.
 3. Does the GitHub APK channel get self-updates (a small updater built against
@@ -357,11 +388,13 @@ None of those edits are part of this document. They belong with the code.
 4. Phones only, or phones and tablets? A tablet layout is closer to the desktop
    one and might not want the drawer at all.
 5. Is on-device testing a manual checklist or an emulator job in CI?
-6. The start-screen Continue button stores a filesystem path. On Android that
-   would be a `content://` URI whose read permission may not survive a
-   restart. Does v1 persist the permission, hide Continue, or keep only the
-   per-file reading position (keyed by a hash of the bytes, so it needs no
-   path)?
+6. The start-screen Continue button and the Recent list store filesystem paths.
+   On Android those would be `content://` URIs whose read permission may not
+   survive a restart. Persisting it needs custom Kotlin, because the dialog
+   plugin opens files with `ACTION_GET_CONTENT` and lasting grants are
+   documented for `ACTION_OPEN_DOCUMENT`. Does v1 do that work, hide both, or
+   keep only the per-file reading position (keyed by a hash of the bytes, so it
+   needs no path)?
 7. The copy-address hint, the context menu, and the auto-scroll size setting
    all rely on hover or right-click. Which touch gesture or visible control
    replaces each in v1, or are any of them left out?
