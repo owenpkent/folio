@@ -193,7 +193,7 @@ Before publishing, download the draft's installer and `latest.json` back
 
 `latest.json` **must** be attached so
 `.../releases/latest/download/latest.json` resolves. Then walk
-[release-checklist.md](release-checklist.md) §6 (post-build verify) and click
+[release-checklist.md](release-checklist.md) §5 (Tag, publish, verify) and click
 **Publish** on the draft. Existing installs check the manifest on launch and
 offer the update.
 
@@ -270,9 +270,9 @@ installer replaces the binary and not the WebView user-data directory. That is
 the same guarantee the theme preference already relies on. It is validated on
 read rather than trusted, so a half-written entry reads as "no note".
 
-This is deliberately *not* a general session restore or a recent-files list;
-both are still planned Rust-side work (see
-[architecture.md](architecture.md)).
+This is deliberately *not* a general session restore. It is also separate from
+the recent-files list (`src/features/recentFiles/`), which the user opens from
+the File menu or the start screen.
 
 ## Known limits
 

@@ -60,6 +60,9 @@ These commands exist but have **no keyboard binding**; they are reachable from t
 
 | Action | Command id | Trigger |
 |---|---|---|
+| Open a recent document (desktop only) | `file.openRecent` | File menu / start screen |
+| Clear recent files (desktop only) | `file.clearRecent` | File menu |
+| Combine PDFs | `file.combine` | File menu / Pages tab |
 | Close document | `file.close` | Command / menu |
 | Set Folio as default PDF viewer | `file.setDefaultViewer` | Command (desktop only) |
 | Fit width | `view.fitWidth` | Toolbar button / View menu |
@@ -73,7 +76,7 @@ These commands exist but have **no keyboard binding**; they are reachable from t
 | Add check mark | `edit.addCheckmark` | Edit menu |
 | Recognize text (OCR) | `ocr.recognizeDocument` | Edit menu |
 | Organize pages | `pageops.organize` | Pages menu |
-| Delete selected pages | `pageops.delete` | Pages menu / `Delete` on a focused page / selection bar |
+| Delete selected pages | `pageops.delete` | Pages menu / `Delete` on a focused page in the Organize pages window / selection bar |
 | Recognize text on this page | `ocr.recognizePage` | Command |
 | Add signature | `sign.addSignature` | Sign menu / Signatures panel |
 | Digitally sign | `sign.digitallySign` | Sign menu / Signatures panel |
@@ -85,7 +88,7 @@ These commands exist but have **no keyboard binding**; they are reachable from t
 
 Every one of these is reachable by keyboard through its menu item, toolbar button, or panel, so no functionality is keyboard-inaccessible (WCAG 2.1.1); they simply have no dedicated chord. The planned command palette is what makes them all directly reachable.
 
-Three of them — **Add text box**, **Add image**, and **Add signature** — do not act immediately: they arm [click-to-place](editing-and-ocr.md#editing-text-boxes-and-images), where the next click on a page decides where the item lands. Picking a spot that way is inherently a pointer affordance, so the mode's banner carries the keyboard path: a focusable **Place in the middle** button that drops the item centered on the current page (what the tools did before click-to-place existed), plus **Cancel**. The banner takes focus when it opens, so the button is one key away rather than a full tab traversal, and `Escape` cancels from anywhere. Nothing is placed until one of those two is chosen.
+Three of them — **Add text box**, **Add image**, and **Add signature** — do not act immediately: they arm [click-to-place](editing-and-ocr.md#editing-text-boxes-images-and-check-marks), where the next click on a page decides where the item lands. Picking a spot that way is inherently a pointer affordance, so the mode's banner carries the keyboard path: a focusable **Place in the middle** button that drops the item centered on the current page (what the tools did before click-to-place existed), plus **Cancel**. The banner takes focus when it opens, so the button is one key away rather than a full tab traversal, and `Escape` cancels from anywhere. Nothing is placed until one of those two is chosen.
 
 Once auto-scroll is running, it has its own keyboard controls rather than a fixed chord: `Space` pauses and resumes it, `Esc` stops it, `ArrowUp`/`+` and `ArrowDown`/`-` step the speed exactly as the on-screen **+** and **−** do (below), so they also cross into scrolling up and back. It stops on its own at the top of the document when scrolling up, as it does at the end when scrolling down, and turning it on where there is no room to go the current way (at the top while set to scroll up, or at the end while set to scroll down) starts it the other way, so the controls do not vanish on the first frame. `Space` is left alone when a button or link has focus, since there it is that control's own click, and it toggles once per press: key repeats from a held `Space` are ignored. Turning auto-scroll on always starts it playing, never paused. It also holds still automatically while hand-panning and stops on its own at the end of the document.
 
@@ -120,7 +123,7 @@ Editing text in place: the **Edit text** tool toggle (`textedit.toggle`) is a co
 
 Editing embedded images: the **Edit images** tool toggle (`imageedit.toggle`) is a command reachable from its Edit-menu item, like the others above. The click-catcher is a real button: a pointer click selects whichever image is under it, and activating the same button from the keyboard (Enter/Space) selects the first editable image on the page instead, or announces that there is none. That keyboard path only ever reaches the first editable image, though; choosing a particular one on a page with more than one still needs a pointer. Once an image is selected the selection chrome takes focus, so the nudge keys apply immediately with no second `Tab` to find it; **Replace image…** and delete are ordinary buttons. Moving and resizing from the keyboard commit on a short delay rather than per keystroke, because unlike every other overlay an embedded image lives in the page's content stream and each change means a serialize, mutate, and reload round trip. See [editing-and-ocr.md](editing-and-ocr.md#editing-embedded-images).
 
-Check marks: **Add check mark** (`edit.addCheckmark`) is reachable from its Edit-menu item or the context menu, and goes through the shared click-to-place mode described above, so its keyboard path is the placement banner's **Place in the middle** button rather than anything of its own. It differs from the other placing tools in one respect that matters here: a click landing on a real AcroForm widget reaches the widget instead of stamping a mark, so a keyboard or pointer user filling in actual form fields is never blocked by an armed mark tool. Once placed, deleting a mark is an ordinary button; moving or resizing it needs a pointer, the same as text boxes and placed images. See [editing-and-ocr.md](editing-and-ocr.md#editing-text-boxes-images-and-check-marks).
+Check marks: **Add check mark** (`edit.addCheckmark`) is reachable from its Edit-menu item or the context menu, and goes through the shared click-to-place mode described above, so its keyboard path is the placement banner's **Place in the middle** button rather than anything of its own. It differs from the other placing tools in one respect that matters here: a click landing on a real AcroForm widget reaches the widget instead of stamping a mark, so a keyboard or pointer user filling in actual form fields is never blocked by an armed mark tool. Once placed, a mark is moved, resized, and deleted with the same keys as every other overlay (see [Nudging a placed overlay](#nudging-a-placed-overlay)). See also [editing-and-ocr.md](editing-and-ocr.md#editing-text-boxes-images-and-check-marks).
 
 Every *command* is reachable by keyboard, and so is moving, resizing, and deleting anything Folio places on a page.
 
@@ -267,9 +270,10 @@ There are around four dozen announcements; `grep -rn "announce(" src/` is the au
 | Saved in place | `Saved report.pdf` (no suffix; the original name) |
 | Saved a copy | `Saved report (filled).pdf` / `Downloaded report (filled).pdf` |
 | OCR finished | `Text recognition complete` |
+| Recent files cleared | `Recent files cleared` |
 | An action refused while another document change is in flight | `Another document change is in progress.` (assertive) |
 
-One inconsistency worth knowing: a document opened from a **deep link or an OS file association** announces `Opened report.pdf` without the page count (`openFromDeepLink.ts`, `openFromLaunch.ts`), where the picker path includes it.
+One inconsistency worth knowing: a document opened from a **`folio://` deep link** announces `Opened report.pdf` without the page count (`openFromDeepLink.ts`), where every other way of opening one includes it. Reopening a document you left partway adds `, you left off at page 12`, or `, resumed at page 12` when Folio goes straight there.
 
 > **Known issue ([#94](https://github.com/owenpkent/folio/issues/94)).** The
 > theme row above describes the intent, not the behavior. `theme.toggle` calls

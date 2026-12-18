@@ -38,7 +38,7 @@ Folio rendering a two-page form PDF, in light and dark:
 - Zoom (snaps to clean preset levels), fit-to-width, fit-to-page, and a live page indicator
 - Hand (pan) tool with 1:1 cursor tracking, plus middle-click drag-to-pan in any mode
 - Continuous auto-scroll (teleprompter-style) in either direction, with keyboard control and a large corner play/pause button with − and + under it (press − past the slowest speed to scroll up, hold either to keep stepping, and right-click the controls to change their size)
-- Classic application menu bar (File, Edit, View, Annotate, Sign, Tools, Help)
+- Classic application menu bar (File, Edit, Pages, View, Annotate, Sign, Tools, Help)
   with full keyboard operation; the toolbar keeps the everyday buttons
 - Acrobat-style right-click context menu for common tools and actions, including
   **copy an email or web address** without selecting it by hand: hovering one

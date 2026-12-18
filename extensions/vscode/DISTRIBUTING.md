@@ -66,10 +66,9 @@ Those editors read the Open VSX registry, not the Microsoft Marketplace.
 Marketplace/Open VSX listings expect more than a `.vsix`:
 
 - [ ] Real `publisher` id (not the `folio` placeholder).
-- [ ] `icon` field → a 128×128 PNG (Folio's logo lives at
-      [`src/assets/folio-logo.svg`](../../src/assets/folio-logo.svg); export a PNG).
-- [ ] `repository`, `bugs`, `homepage` fields (inherit Folio's).
-- [ ] A `LICENSE` file in this folder (copy the repo's MIT license).
+- [x] `icon` field: `media/icon.png`.
+- [x] `repository`, `bugs`, `homepage` fields.
+- [x] A license file in this folder: `LICENSE.txt`.
 - [ ] A polished `README.md` — it becomes the Marketplace page.
 - [ ] `CHANGELOG.md`.
 - [ ] Bump `version` on every publish (Marketplace rejects re-publishing a

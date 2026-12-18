@@ -333,9 +333,9 @@ operator that draws it.
 
 Use a scanned or image-only PDF (one with no embedded text).
 
-- Toolbar *Recognize text (OCR)* (the scan icon) recognizes the whole document; a
-  progress modal counts pages and can be cancelled. There is also a
-  `ocr.recognizePage` command for the current page only.
+- *Edit > Recognize text (OCR)* recognizes the whole document; a progress modal
+  counts pages and can be cancelled. There is also a `ocr.recognizePage` command
+  for the current page only.
 - Afterwards the recognized text is **selectable** on the page (select and copy),
   and **find** (`Ctrl/Cmd + F`) searches it.
 - *Save a copy* bakes an invisible text layer over the image, so the exported PDF

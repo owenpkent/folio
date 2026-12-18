@@ -15,7 +15,7 @@ You need three things: Node, the Rust toolchain, and your platform's Tauri 2 sys
 Check:
 
 ```bash
-node --version   # v20 or newer
+node --version   # v22.22.2 or newer
 npm --version
 ```
 
@@ -84,12 +84,12 @@ For the authoritative, always-current list, see the Tauri 2 prerequisites page: 
 Clone the repository and install the JavaScript dependencies. Rust crates are fetched automatically on the first `tauri` command.
 
 ```bash
-git clone https://github.com/<your-org>/folio.git
+git clone https://github.com/owenpkent/folio.git
 cd folio
 npm install
 ```
 
-`npm install` installs the frontend dependencies, including `pdfjs-dist` (v4), React, Zustand, and the Tauri JavaScript API. The first Tauri run will additionally compile the Rust backend, which takes a few minutes the first time and is cached afterward.
+`npm install` installs the frontend dependencies, including `pdfjs-dist` (v6), React, Zustand, and the Tauri JavaScript API. The first Tauri run will additionally compile the Rust backend, which takes a few minutes the first time and is cached afterward.
 
 ### OCR assets
 
@@ -168,12 +168,12 @@ Where to start reading code:
 
 - **`src/commands/`**: the registry; every action is a `Command`. Good entry point for understanding behavior.
 - **`src/core/pdf/`**: `PdfEngine` interface and `PdfJsEngine`; all PDF access flows through here.
-- **`src-tauri/src/`**: the Tauri commands (file IO, recent files, native menus, window state).
+- **`src-tauri/src/`**: the Tauri commands (file IO, fetching a PDF handed over by the browser, opening the file Folio was launched with, default-app settings).
 
 ## Troubleshooting
 
 **Pages stay blank / "worker not loading" errors.**
-PDF.js runs its parser in a Web Worker, and the most common setup issue is the worker not being found. Folio configures this in `src/core/pdf/setupWorker.ts`, which imports `pdfjs-dist/build/pdf.worker.min.mjs?url` and assigns it to `GlobalWorkerOptions.workerSrc`; Vite then emits the worker as a hashed bundle asset. Confirm that import resolves and that Vite is emitting the worker. After changing worker configuration, do a clean restart of `npm run tauri dev`. If you see a version-mismatch warning, ensure the worker and `pdfjs-dist` are the same v4 version.
+PDF.js runs its parser in a Web Worker, and the most common setup issue is the worker not being found. Folio configures this in `src/core/pdf/setupWorker.ts`, which imports `pdfjs-dist/legacy/build/pdf.worker.min.mjs?url` and assigns it to `GlobalWorkerOptions.workerSrc`; Vite then emits the worker as a hashed bundle asset. Confirm that import resolves and that Vite is emitting the worker. After changing worker configuration, do a clean restart of `npm run tauri dev`. If you see a version-mismatch warning, ensure the worker and `pdfjs-dist` are the same version.
 
 **`npm run tauri dev` fails to compile the backend on Linux.**
 Almost always a missing system dependency. Reinstall the Linux set above, paying attention to `libwebkit2gtk-4.1-dev` (the **4.1**, not 4.0, package is required by Tauri 2). A `pkg-config` error naming `webkit2gtk-4.1` or `openssl` points directly at the missing `-dev` package.

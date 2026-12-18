@@ -229,8 +229,8 @@ BREAKING CHANGE: `permissions` is now an array of scoped strings.
   surrounding code.
 - Do not commit formatting-only churn mixed into a feature PR; keep it separate.
 
-CI enforces linting, formatting, and type checks, so running them locally saves
-a round trip.
+CI enforces linting and type checks, so running them locally saves a round trip.
+It does not check formatting, so run `npm run format:check` yourself.
 
 ---
 

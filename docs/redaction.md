@@ -94,7 +94,7 @@ Redaction must not use the PDF.js `saveDocument()` result alone. `exportDocument
 1. Run apply on bytes that have been through `PDFDocument.load` and `save`. pdf-lib's parser reads object bodies in file order and later definitions of an object number overwrite earlier ones, so superseded revisions of the same object are dropped. This is read from `node_modules/pdf-lib/cjs/core/parser/PDFParser.js` and **(unverified: needs a test with a real incremental file)**.
 2. pdf-lib's writer serializes every indirect object still registered on the context, reachable or not. `computeBufferSize` iterates `enumerateIndirectObjects()` (`PDFWriter.js`). `src/features/pageops/gc.ts` records the same fact and ships `sweepDroppedPages`, a mark-and-sweep from the trailer. This was confirmed by reading the writer source; the existing page-delete tests exercise it.
 3. So after apply, run a **full mark-and-sweep from the trailer** (generalize `gc.ts`: today it is told which pages to refuse to walk; for redaction it walks from the trailer with no skips and deletes everything unreached). Orphaned original content streams and images then drop out. Without this step the old unredacted streams survive, because the page's `/Contents` now points at new objects.
-4. Save with `useObjectStreams: false` and `updateFieldAppearances: false`, as `applyPagePlan` does, so the output is a plain file that is easy to scan.
+4. Save with `updateFieldAppearances: false`, as `applyPagePlan` does, and also `useObjectStreams: false`, which it does not set, so the output is a plain file that is easy to scan.
 5. Assign a fresh trailer `/ID` (`assignFreshDocumentId`) so the redacted copy does not inherit the source's sidecar fingerprint.
 6. In-place Save is blocked after apply; see UX.
 
