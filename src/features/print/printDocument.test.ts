@@ -131,8 +131,8 @@ beforeEach(() => {
   useToastStore.setState({ toasts: [] });
   useDocumentStore.setState({ status: 'ready' });
 
-  // jsdom has no 2D context and no toBlob; both are stubbed rather than pulling
-  // in node-canvas just to prove the print pipeline's plumbing.
+  // Both are stubbed so the print pipeline's plumbing is tested without real
+  // rendering, whether or not jsdom finds a canvas backend installed.
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
     {} as unknown as CanvasRenderingContext2D,
   );

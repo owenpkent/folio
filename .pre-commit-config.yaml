@@ -6,8 +6,9 @@
 #   pre-commit run --all-files                 # one-time scan of existing tree
 #
 # After install, every `git commit` runs gitleaks against the staged diff,
-# and every `git push` runs gitleaks again as a safety net for commits made
-# with --no-verify (those skip the pre-commit hook but pre-push still fires).
+# and every `git push` scans the commits being pushed as a safety net for
+# commits made with --no-verify (those skip the pre-commit hook but pre-push
+# still fires).
 # A detected secret blocks the commit / push. If a match is a false
 # positive, add it to .gitleaksignore.
 
@@ -15,20 +16,37 @@ repos:
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.21.2
     hooks:
-      # Default stage (pre-commit): scans the staged diff. Fast.
+      # Pre-commit only: scans the staged diff. Fast.
       - id: gitleaks
-      # Pre-push: scans diff between local HEAD and remote ref. Catches
-      # commits made with `git commit --no-verify` before they leave the
-      # workstation. The closest free analog to GHAS push protection on
-      # private repos.
-      - id: gitleaks
-        name: gitleaks (pre-push)
+        stages: [pre-commit]
+
+  # Pre-push: scans the commits being pushed, not the index, so it also catches
+  # commits made with `git commit --no-verify` (the upstream gitleaks hook scans
+  # only the staged diff). The logic, and the reasoning behind each choice
+  # (range, merge commits, conflict-resolution paths, fingerprint-only output),
+  # lives in .github/scripts/gitleaks_pre_push.sh. Ignore a false positive by
+  # adding the printed fingerprint to .gitleaksignore.
+  - repo: local
+    hooks:
+      - id: gitleaks-pre-push
+        name: gitleaks (commits new to the destination)
+        language: golang
+        additional_dependencies:
+          - github.com/zricethezav/gitleaks/v8@v8.21.2
+        # Carriage returns are stripped first: a Windows clone with
+        # core.autocrlf=true and no .gitattributes rule checks the script out
+        # with CRLF, and bash cannot run that. A missing, unreadable or empty
+        # script blocks the push (process substitution would run an empty
+        # script and pass).
+        entry: bash -c 's=$(tr -d "\r" < .github/scripts/gitleaks_pre_push.sh) && [ -n "$s" ] || { echo "gitleaks_pre_push.sh is missing or empty; push blocked" >&2; exit 1; }; exec bash -c "$s" gitleaks_pre_push.sh'
+        pass_filenames: false
+        always_run: true
         stages: [pre-push]
 
   # SHA-pin GitHub Actions on commit. Auto-rewrites
-  #   uses: actions/checkout@v6
+  #   uses: actions/checkout@v7
   # to
-  #   uses: actions/checkout@<sha> # v6
+  #   uses: actions/checkout@<sha> # v7
   # using the pinact tool. Defends against the class of compromise that
   # hit tj-actions/changed-files and reviewdog/action-setup in 2025.
   #

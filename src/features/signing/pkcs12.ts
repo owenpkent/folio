@@ -194,9 +194,16 @@ async function legacyKeyAndIv(password: Uint8Array, salt: Uint8Array, iterations
 
 // ---- ASN.1 helpers ------------------------------------------------------
 
+/**
+ * Child nodes of a constructed node. An array is not enough to go on: asn1js
+ * also keeps an OBJECT IDENTIFIER's arcs in `valueBlock.value`, and those are
+ * not nodes (no idBlock), so an OID where a SEQUENCE belongs must not pass.
+ */
 function children(node: Node | undefined): Node[] {
   const value = (node as { valueBlock?: { value?: unknown } } | undefined)?.valueBlock?.value;
-  if (!Array.isArray(value)) throw new Error('Malformed PKCS#12 structure');
+  if (!Array.isArray(value) || !value.every((v) => v instanceof asn1js.BaseBlock)) {
+    throw new Error('Malformed PKCS#12 structure');
+  }
   return value as Node[];
 }
 
@@ -243,7 +250,8 @@ function octetsOf(node: Node | undefined): Uint8Array {
   return new Uint8Array(block.valueHexView);
 }
 
-function der(node: Node): Uint8Array {
+function der(node: Node | undefined): Uint8Array {
+  if (!node) throw new Error('Malformed PKCS#12 structure');
   return new Uint8Array(node.toBER());
 }
 

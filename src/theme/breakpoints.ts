@@ -11,7 +11,7 @@ export const NARROW_VIEWPORT_QUERY = '(max-width: 640px)';
 export const COMPACT_VIEWPORT_QUERY = '(max-width: 480px)';
 
 /** True when the window is phone-narrow right now. Safe where matchMedia is
- *  unavailable (jsdom): reports false, i.e. the desktop layout. */
+ *  unavailable: reports false, i.e. the desktop layout. */
 export const isNarrowViewport = (): boolean =>
   typeof window !== 'undefined' &&
   typeof window.matchMedia === 'function' &&

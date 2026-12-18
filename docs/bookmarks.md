@@ -36,7 +36,7 @@ lose sidecar state. That removes the main weakness of the sidecar school.
 
 ## Where it plugs in
 
-- **Read** (`PdfJsEngine.getOutline`, `PdfJsEngine.ts:495`). The `OutlineNode` type keeps only title, page and children. Editing needs a lossless model, or a round trip would silently drop data. The model must keep:
+- **Read** (`PdfJsEngine.getOutline`). The `OutlineNode` type keeps only title, page and children. Editing needs a lossless model, or a round trip would silently drop data. The model must keep:
   - the destination's position and zoom
   - `/C` colour
   - `/F` bold and italic
@@ -44,7 +44,7 @@ lose sidecar state. That removes the main weakness of the sidecar school.
   - non-GoTo actions (URI, launch, named), carried through untouched.
 
   pdf.js `getOutline()` already returns most of these fields.
-- **Write.** pdf-lib has no outline helper, so we build the tree with `PDFDict` and `PDFName`, as `pageops/mutate.ts:270` does for AcroForm. We have to:
+- **Write.** pdf-lib has no outline helper, so we build the tree with `PDFDict` and `PDFName`, the low-level objects `pageops/mutate.ts` already uses to rewrite page labels. We have to:
   - keep `/First`, `/Last`, `/Prev`, `/Next` and `/Parent` consistent
   - recompute `/Count`
   - use UTF-16BE (with BOM) titles
@@ -53,7 +53,7 @@ lose sidecar state. That removes the main weakness of the sidecar school.
 - **Concurrency.** Writes go through `withDocumentMutation`, which needs a new `'bookmarks'` owner in `state/documentMutationStore.ts`.
 - **Page ops.** Bookmark destinations follow page refs, so a reorder keeps them. A delete leaves a dangling destination, which gc scrubs. Two fixes are needed:
   - the draft is remapped in `pageops/pageState.ts` (`remapPageState`)
-  - `reloadEditedBytes` (`state/actions.ts:246`) must re-read the outline, because today it does not.
+  - `reloadEditedBytes` (`state/actions.ts`) must re-read the outline, because today it does not.
 - **Protected and signed files.** Policy (2026-10-07) is that protected PDFs are view, fill and print only, with a planned `canEdit()` gate. That gate does not exist yet: `canEdit` has no hits in `src/`. Redaction already refuses signed documents. A full rewrite invalidates a signature, so signed files need the same rule here.
 - **Commands** (`commands/defaultCommands.ts`). `Mod+B` is taken by "Toggle sidebar". `Mod+D` is free, and matches Preview and the browsers.
 
@@ -95,7 +95,7 @@ stacks the same way pageops and textedit already do.
 4. **The `canEdit()` gate.** Protected and signed files keep their bookmarks app-local, with the notice.
 
 Later: generate bookmarks from headings or the structure tree, and the MCP
-`get_outline` item (ROADMAP:109).
+`get_outline` item in [ROADMAP.md](../ROADMAP.md).
 
 ## Sources
 

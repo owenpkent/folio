@@ -267,11 +267,10 @@ export function ImageEditLayer({ pageNumber }: { pageNumber: number }) {
     if (!pageEl) return;
     // This catcher sits above the forms layer at a higher z-index (see
     // formsLayer.ts), so without this check it would swallow a click meant
-    // for a checkbox or field instead of the image behind it. Unlike the
-    // check-mark stamp (EditLayer.tsx), this tool has no doc-stated reason to
-    // prefer covering a live field -- a field and an image are unrelated
-    // content that only happen to overlap -- so the field stays reachable the
-    // same way it would with no tool armed at all.
+    // for a checkbox or field instead of the image behind it. A field and an
+    // image are unrelated content that only happen to overlap, so the field
+    // stays reachable the same way it would with no tool armed at all. The
+    // check-mark tool yields to a field too (placement/PlacementLayer.tsx).
     const widget = formWidgetAt(e.clientX, e.clientY);
     if (widget) {
       widget.focus();

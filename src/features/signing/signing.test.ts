@@ -334,6 +334,57 @@ describe('cryptographic signing', () => {
       await expect(readPkcs12(notADate, 'pw')).rejects.toThrow(/PKCS#12/);
     });
 
+    /** A MAC-less .p12 whose authenticated safe is the one given ContentInfo. */
+    function p12Holding(contentInfo: asn1js.Sequence): Uint8Array {
+      const authSafe = new asn1js.Sequence({ value: [contentInfo] });
+      const pfx = new asn1js.Sequence({
+        value: [new asn1js.Integer({ value: 3 }), dataContentInfo(authSafe)],
+      });
+      return new Uint8Array(pfx.toBER());
+    }
+
+    function explicit0(...value: asn1js.BaseBlock[]): asn1js.Constructed {
+      return new asn1js.Constructed({ idBlock: { tagClass: 3, tagNumber: 0 }, value });
+    }
+
+    function dataContentInfo(content: asn1js.Sequence): asn1js.Sequence {
+      return new asn1js.Sequence({
+        value: [
+          new asn1js.ObjectIdentifier({ value: '1.2.840.113549.1.7.1' }),
+          explicit0(new asn1js.OctetString({ valueHex: content.toBER() })),
+        ],
+      });
+    }
+
+    // Found by the nightly fuzzer (#193). asn1js keeps an OID's arcs in the same
+    // valueBlock.value array as a SEQUENCE's children, so the OID was walked
+    // into and the arcs read as nodes: a TypeError.
+    it('reports an OID where a SEQUENCE belongs as a PKCS#12 error', async () => {
+      const encryptedData = new asn1js.Sequence({
+        value: [
+          new asn1js.Integer({ value: 0 }),
+          new asn1js.ObjectIdentifier({ value: '2.16.840.1.101.3.4.2.1' }),
+        ],
+      });
+      const p12 = p12Holding(
+        new asn1js.Sequence({
+          value: [
+            new asn1js.ObjectIdentifier({ value: '1.2.840.113549.1.7.6' }),
+            explicit0(encryptedData),
+          ],
+        }),
+      );
+      await expect(readPkcs12(p12, 'pw')).rejects.toThrow('Malformed PKCS#12 structure');
+    });
+
+    it('reports an empty key bag as a PKCS#12 error', async () => {
+      const keyBag = new asn1js.Sequence({
+        value: [new asn1js.ObjectIdentifier({ value: '1.2.840.113549.1.12.10.1.1' }), explicit0()],
+      });
+      const p12 = p12Holding(dataContentInfo(new asn1js.Sequence({ value: [keyBag] })));
+      await expect(readPkcs12(p12, 'pw')).rejects.toThrow('Malformed PKCS#12 structure');
+    });
+
     it('round trips through writePkcs12 and readPkcs12', async () => {
       const { p12 } = await generateSelfSignedP12({ commonName: 'Round', passphrase: 'pw' });
       const { certificates, pkcs8 } = await readPkcs12(p12, 'pw');

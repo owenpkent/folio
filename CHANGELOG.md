@@ -6,6 +6,26 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Open recent files.** The File menu lists the last 8 documents you opened
+  from disk, newest first, and the start screen lists them under **Recent**
+  with their folders. Two files with the same name are told apart by folder.
+  A file that has moved or been deleted drops off the list when it fails to
+  open. **File > Clear recent files** empties the list. Desktop only.
+
+### Changed
+
+- **Reopening a document asks before taking you back.** It opens at the top,
+  and a notice says "You left off at page N" with a **Go to page N** button.
+  The notice stays until you dismiss it or open something else. The start
+  screen's **Continue** button still goes straight to your page.
+- **Folio now keeps a list of recently opened file locations.** Until now the
+  only location it stored was the last document's, for the Continue button.
+  The list holds paths only (never page contents), stays on this computer, and
+  can be cleared from the File menu. Reading positions are still keyed by
+  content hash, not by path.
+
 ## [1.0.1] - 2026-11-26
 
 ### Added

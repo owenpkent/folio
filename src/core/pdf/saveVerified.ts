@@ -10,7 +10,8 @@ export type PageCountVerifier = (bytes: Uint8Array) => Promise<number>;
  * Save a pdf-lib document and prove the result reopens with `expectedPages`.
  *
  * pdf-lib will happily write a file no reader can open: an object numbered near
- * 2^31 makes it allocate numbers above it and emit an xref stream PDF.js rejects.
+ * 2^31 makes it allocate numbers above it and emit an xref stream that PDF.js
+ * before 6.5 rejects.
  * So the bytes are reopened in a detached PDF.js document before anyone writes
  * them. On failure it retries once without object streams, which avoids that
  * class of defect, and throws {@link UnsafeOutputError} if that fails too.

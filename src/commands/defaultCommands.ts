@@ -4,6 +4,8 @@ import { announce } from '@/a11y/announcer';
 import { pushToast } from '@/components/common';
 import { isTauri } from '@/core/document/openDocument';
 import { downloadOriginal, originalDocumentUrl } from '@/core/document/openFromQuery';
+import { openRecentDocument } from '@/features/fileopen/openRecent';
+import { useRecentDocumentsStore } from '@/features/recentFiles';
 import { checkForUpdates } from '@/features/updates';
 import { closeDocument, openDocumentViaPicker } from '@/state/actions';
 import { documentMutationBlocked } from '@/state/documentMutationStore';
@@ -44,6 +46,28 @@ const commands: Command[] = [
     keybinding: 'Mod+O',
     when: canReplaceDocument,
     run: () => openDocumentViaPicker(),
+  },
+  {
+    // Run with `{ args: { path } }` by the File menu's recent rows; a caller
+    // with no path (a future palette) gets nothing rather than an error.
+    id: 'file.openRecent',
+    title: 'Open recent document',
+    category: 'File',
+    when: canReplaceDocument,
+    run: async (ctx) => {
+      const path = (ctx?.args as { path?: unknown } | undefined)?.path;
+      if (typeof path === 'string') await openRecentDocument(path);
+    },
+  },
+  {
+    id: 'file.clearRecent',
+    title: 'Clear recent files',
+    category: 'File',
+    when: () => useRecentDocumentsStore.getState().paths.length > 0,
+    run: () => {
+      useRecentDocumentsStore.getState().clear();
+      announce('Recent files cleared');
+    },
   },
   {
     id: 'file.close',

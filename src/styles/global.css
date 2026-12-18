@@ -273,6 +273,12 @@ kbd {
   left: 0;
   z-index: 40;
   min-width: 220px;
+  /* Never taller or wider than the window: File with a full recent list is
+     taller than an 800 x 480 window, and its last row (Clear recent files)
+     must stay reachable by pointer. The bar is 32px, the gap 4px. */
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
   padding: 4px;
   background: var(--folio-surface);
   border: 1px solid var(--folio-border);
@@ -317,6 +323,8 @@ kbd {
 }
 .folio-menubar__menuitem-label {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .folio-menubar__menuitem-shortcut {
   color: var(--folio-text-muted);
@@ -1312,9 +1320,11 @@ kbd {
 .folio-empty {
   height: 100%;
   display: flex;
-  align-items: center;
-  justify-content: center;
   padding: 24px;
+  /* A full recent list makes the card taller than a short window: scroll
+     rather than clip. The card centres with auto margins, not align-items,
+     because a centred overflow would push its top out of reach. */
+  overflow-y: auto;
 }
 .folio-empty.is-dragging {
   outline: 2px dashed var(--folio-accent);
@@ -1322,6 +1332,7 @@ kbd {
   background: var(--folio-surface);
 }
 .folio-empty__card {
+  margin: auto;
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -1381,6 +1392,61 @@ kbd {
   padding: 16px 28px;
   font-size: 1.125rem;
   white-space: normal;
+}
+.folio-empty__recent {
+  width: min(90vw, 480px);
+  margin-top: 4px;
+  text-align: left;
+}
+.folio-empty__recent-heading {
+  margin: 0 0 6px;
+  padding: 0 12px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--folio-text-muted);
+}
+.folio-empty__recent-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.folio-empty__recent-item {
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.folio-empty__recent-item:hover {
+  background: var(--folio-surface-hover);
+}
+.folio-empty__recent-item:focus-visible {
+  outline: 2px solid var(--folio-accent);
+  outline-offset: 1px;
+}
+.folio-empty__recent-name,
+.folio-empty__recent-folder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.folio-empty__recent-folder {
+  font-size: 0.75rem;
+  color: var(--folio-text-muted);
 }
 .folio-empty__default {
   margin-top: 4px;

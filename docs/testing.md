@@ -243,19 +243,20 @@ start and sharing one would delete the exports CI feeds to veraPDF.
 
 `e2e/global-setup.ts` generates the fixtures with pdf-lib and writes them to
 `e2e/fixtures/` (gitignored, regenerated each run). Nothing binary is committed.
-There are four: `form.pdf`, a two-page PDF with an empty fillable text field, a
+There are five: `form.pdf`, a two-page PDF with an empty fillable text field, a
 checkbox, and a radio group; `filled-form.pdf`, a single page whose only content
 is three text fields that already hold values; `addresses.pdf`, a page carrying
 an email address, a web address, and a `/Link` annotation whose declared target
-is deliberately nothing like the words printed over it; and `pages.pdf`, four
-portrait pages each printing the position it started in. The second is
+is deliberately nothing like the words printed over it; `pages.pdf`, four
+portrait pages each printing the position it started in; and `choices.pdf`, whose
+list boxes have a selection to keep visible. The second is
 deliberately otherwise blank, so any ink on the rendered canvas is a form widget
 that should have been left to the annotation layer, which is what makes the
 doubled-text assertion below possible. The fourth exists because after a reorder
 every page still renders, and only the words on them say whether the right one
 moved.
 
-There are eleven specs.
+There are thirteen specs.
 
 **`e2e/smoke.spec.ts`** covers the core document flows:
 
@@ -277,6 +278,15 @@ There are eleven specs.
 10. A real radio group renders two mutually exclusive options.
 11. Filling an AcroForm field and digitally signing produces a downloaded
     `(signed)` copy.
+12. One button opens every viewing-mode option, mode and dark color alike.
+13. A check mark lands where you click, and an armed check mark over a real
+    checkbox toggles the checkbox instead of stamping.
+
+**`e2e/dark-forms.spec.ts`** checks, in the Night and Amber schemes, that a list
+box keeps its selection visible after focus moves on.
+
+**`e2e/dark-photos.spec.ts`** checks that dark mode keeps photos in their own
+colors in a real browser, including repeated images under a transfer map.
 
 **`e2e/accessibility.spec.ts`** covers platform settings, which Section 508 503.2
 requires and WCAG does not: UI text scales with the user's root font size, and
@@ -633,7 +643,7 @@ start a page operation, and press `Delete`. It must not say `Image deleted`.
 node extensions/chrome/build.mjs
 ```
 
-Load `extensions/chrome` as an unpacked extension at `chrome://extensions`
+Load `extensions/chrome/build` as an unpacked extension at `chrome://extensions`
 (Developer mode on). Then:
 
 - Navigate to a PDF URL: it should render in Folio's in-browser viewer.
@@ -679,9 +689,13 @@ updater; nothing has yet installed a real update from it.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs four jobs on every push and pull request:
+`.github/workflows/ci.yml` runs five jobs on every push and pull request:
 
-- **quality**: lint, typecheck, and unit tests on Ubuntu across Node 22 and 24.
+- **quality**: lint, typecheck, `npm run check:versions`, and unit tests on Ubuntu
+  across Node 22 and 24.
+- **browser-extension**: checks the Chrome extension's manifest and version
+  (`npm run check:extension`), builds the package, and verifies that the build is
+  reproducible.
 - **fuzz**: the property tests, seeded and capped at 500 iterations so the merge
   gate stays reproducible and quick. The same job runs unseeded at 20,000
   iterations on the nightly schedule, which is the only thing that trigger exists
@@ -702,10 +716,10 @@ updater; nothing has yet installed a real update from it.
 
 - axe-core accessibility scans wired into the e2e suite (see
   [accessibility.md](accessibility.md)).
-- Component tests for the viewer, toolbar, sidebar, and modals.
+- Component tests for the toolbar itself and the signature and signing dialogs.
 - Engine-level rendering and text-extraction tests against sample PDFs.
-- More e2e flows: search, thumbnails, outline navigation, check-mark
-  stamping, and image editing.
+- More e2e flows: search results, outline navigation, and choosing and replacing
+  an embedded image.
 - Screen-reader verification is still manual (NVDA on Windows, VoiceOver on
   macOS). The e2e suite asserts accessible names and roles, which is not the
   same as confirming a document reads well. Two NVDA sessions have been run and

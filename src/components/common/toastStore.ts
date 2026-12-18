@@ -15,9 +15,18 @@ export interface ToastAction {
   onClick(): void;
 }
 
+export interface ToastOptions {
+  /**
+   * Leave the toast up until the reader dismisses it, takes its action, or the
+   * caller dismisses it. For an offer that stays valid as long as its
+   * document is open, where any timer is someone's too short.
+   */
+  sticky?: boolean;
+}
+
 interface ToastState {
   toasts: Toast[];
-  push(message: string, kind?: ToastKind, action?: ToastAction): string;
+  push(message: string, kind?: ToastKind, action?: ToastAction, options?: ToastOptions): string;
   dismiss(id: string): void;
 }
 
@@ -29,9 +38,10 @@ let counter = 0;
 
 export const useToastStore = create<ToastState>((set) => ({
   toasts: [],
-  push: (message, kind = 'info', action) => {
+  push: (message, kind = 'info', action, options) => {
     const id = `toast-${++counter}`;
     set((s) => ({ toasts: [...s.toasts, { id, message, kind, action }] }));
+    if (options?.sticky) return id;
     window.setTimeout(
       () => useToastStore.getState().dismiss(id),
       action ? ACTION_DISMISS_MS : AUTO_DISMISS_MS,
@@ -46,4 +56,5 @@ export const pushToast = (
   message: string,
   kind: ToastKind = 'info',
   action?: ToastAction,
-): string => useToastStore.getState().push(message, kind, action);
+  options?: ToastOptions,
+): string => useToastStore.getState().push(message, kind, action, options);

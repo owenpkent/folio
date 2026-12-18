@@ -1,6 +1,6 @@
 # Privacy policy: Folio PDF Viewer browser extension
 
-**Last updated: 2 August 2026**
+**Last updated: 18 December 2026**
 
 This policy covers the **Folio PDF Viewer** browser extension. The desktop
 application is covered by the project's [security policy](../SECURITY.md) and
@@ -45,6 +45,10 @@ extension and readable only by it. Depending on what you use, that can include:
 - results of on-page text recognition, when that feature is available
 - signature appearances you draw, type, or upload, and names you have signed
   with, which are remembered so you can reuse them
+- signing certificates you create or import, kept as passphrase-protected files;
+  the passphrase is never stored
+- the page and zoom you left each document at, for up to 200 documents, filed
+  under a fingerprint of the document rather than its name or address
 - interface preferences, such as your theme
 
 This data stays in your browser profile. It is not uploaded, and the developer
@@ -71,7 +75,7 @@ about your browsing.
 | `declarativeNetRequest` | To redirect a PDF navigation to Folio's viewer. Rules are handed to the browser, which applies them itself; the extension does not see your browsing. |
 | `storage` | To remember your settings. |
 | `tabs` | To read the current tab's address, so the toolbar button knows whether it is looking at a PDF. |
-| `contextMenus` | For the "Open in Folio (desktop)" right-click entry. |
+| `contextMenus` | For the "Open link in Folio (desktop)" and "Open this PDF in Folio (desktop)" right-click entries. |
 
 ## What Folio never does
 

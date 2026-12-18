@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 /** True while `query` matches, tracking changes live. Safe where matchMedia is
- *  unavailable (jsdom): stays false. */
+ *  unavailable: stays false. */
 export function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(
     () => typeof window.matchMedia === 'function' && window.matchMedia(query).matches,
