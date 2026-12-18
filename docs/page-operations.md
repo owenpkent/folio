@@ -58,7 +58,7 @@ fading it is a visual choice, not a gate.
 | --- | --- | --- |
 | Move up / down | `Alt+↑` / `Alt+↓` | Drag; the selection bar; the Pages menu |
 | Rotate left / right | `Ctrl/Cmd+[` / `Ctrl/Cmd+]` | The selection bar; the Pages menu |
-| Delete | `Delete` or `Backspace` on a focused page | The selection bar; the Pages menu |
+| Delete | `Delete` or `Backspace` on a focused page in the Organize pages window (not the sidebar) | The selection bar; the Pages menu |
 | Undo | `Ctrl/Cmd+Z` | The Pages menu |
 
 Dragging is bound to mouse and pen only. In the sidebar a vertical touch-drag is
@@ -195,9 +195,6 @@ the words it marked.
   is then rotated ends up in the right place but not turned, and in a box whose
   proportions have swapped. Fixing that needs a per-item orientation the sidecar
   format does not carry yet.
-- The mapping measures against the MediaBox. A document whose CropBox differs
-  from its MediaBox is offset by that difference, which is a separate,
-  pre-existing gap.
 - Page operations rewrite the page tree, which invalidates any cryptographic
   signature over the old bytes. Folio says so once per document, at the first
   operation.

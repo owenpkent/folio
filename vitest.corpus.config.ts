@@ -26,7 +26,7 @@ export default defineConfig({
     hookTimeout: 0,
     server: {
       deps: {
-        // Copied from vite.config.ts: undici 8 dies in Vitest's module runner.
+        // Copied from vite.config.ts, which explains why it is there.
         external: [/undici/],
       },
     },

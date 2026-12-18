@@ -15,8 +15,8 @@ import { MenuBar } from './MenuBar';
 vi.mock('@/a11y/announcer', () => ({ announce: vi.fn() }));
 
 /** MenuBar reads window.matchMedia (via useMediaQuery) to pick the desktop bar
-    or the mobile hamburger. jsdom does not implement it, so stub one. Defaults
-    to never matching, i.e. the desktop bar, which is what most tests want; the
+    or the mobile hamburger. Stubbed so each test picks the answer. Defaults to
+    never matching, i.e. the desktop bar, which is what most tests want; the
     mobile block at the bottom of this file opts in. */
 function stubMatchMedia(matches = false) {
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({

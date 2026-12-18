@@ -244,8 +244,9 @@ app.
 - Form fields are native inputs: full keyboard operation and screen-reader
   labels come from the PDF.
 - The signature dialog is a focus-trapped modal, dismissible with `Escape`.
-- Placed signatures can be deleted with a keyboard-focusable button. Dragging and
-  resizing are pointer interactions today; keyboard nudge and resize are planned.
+- Placed signatures work from the keyboard: `Tab` to one, then the arrow keys move
+  it, `+` and `-` resize it, and `Delete` removes it (see
+  [accessibility.md](accessibility.md#nudging-a-placed-overlay)).
 
 ## Limitations (current)
 
@@ -271,7 +272,6 @@ app.
 - Move signing to a Rust backend with OS-keychain-backed key storage.
 - Optional flattening of form fields on export.
 - Creating and editing form fields (not just filling them).
-- Keyboard placement of a signature.
 - A per-item orientation on placed overlays, so rotating the page underneath a
   signature turns the signature with it rather than only moving it.
 

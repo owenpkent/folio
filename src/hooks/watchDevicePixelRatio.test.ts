@@ -159,7 +159,7 @@ describe('watchDevicePixelRatio', () => {
     expect(onChange).toHaveBeenCalledTimes(1);
   });
 
-  it('polls where matchMedia does not exist at all (jsdom, SSR)', () => {
+  it('polls where matchMedia does not exist at all', () => {
     // @ts-expect-error deliberately removing it
     delete window.matchMedia;
     const onChange = vi.fn();

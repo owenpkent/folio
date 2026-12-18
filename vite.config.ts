@@ -180,21 +180,16 @@ export default defineConfig({
     server: {
       deps: {
         // Let Node require undici itself instead of routing it through Vitest's
-        // module runner. jsdom 30 pulls undici 8, whose webidl module binds
+        // module runner. This began as a fix for Vitest 4 with jsdom 30, which
+        // pulled in undici 8. Its webidl module binds
         // `const { markAsUncloneable } = require('node:worker_threads')` at load
-        // and calls it while building `caches` (index.js constructs a
-        // CacheStorage at module scope). Transformed, that named import comes
-        // back `undefined` -- `import * as` and `createRequire` both hand back
-        // the real function in the same worker, so it is the named-import
-        // interop for node: builtins that is wrong, not the Node build.
+        // and calls it while building `caches`. Transformed, that named import
+        // came back `undefined`, so every jsdom-environment file threw before a
+        // single test ran, with an error that named neither undici nor jsdom.
         //
-        // undici 7 survived this by accident: it guarded the binding with
-        // `runtimeFeatures.has('markAsUncloneable') ? ... : () => {}`. 8.9.0
-        // assigns it unguarded, so the undefined is called and throws, taking
-        // out every jsdom-environment file before a single test runs (38 of 46
-        // here). Nothing in that error names undici, jsdom or this config.
-        //
-        // No guard test needed: drop this and the suite fails loudly.
+        // Vitest 5.1.2 with jsdom 31.3.0 no longer needs this: the whole suite
+        // passes without it (checked 2026-12-18). It stays as a harmless guard.
+        // If `markAsUncloneable is not a function` ever comes back, start here.
         external: [/undici/],
       },
     },

@@ -150,32 +150,23 @@ the text layer with `aria-owns`. This is tracked work, not a limitation.
 
 ### The text layer only exists near the viewport
 
-A page outside the 600px rasterisation ring gives its canvas back *and* has its
-text layer emptied (`textLayerRef.current?.replaceChildren()` in
-`src/components/Viewer/Page.tsx`). That is what keeps memory flat on a long
-scroll, and it is deliberate — but it means the thing 502.3 is satisfied by is
-never all present at once. Measured under NVDA on 2026-09-21, an eight-page
-document at rest exposed text for one page and seven empty groupings, unchanged
-after fifteen seconds.
+A page more than 2400px from the viewport has its text layer emptied
+(`src/components/Viewer/Page.tsx`), so on a long document the thing 502.3 is
+satisfied by is never all present at once.
 
-A linear read mostly survives it, because the ring runs a page ahead of the
-browse cursor: pages 3 to 8 read correctly. The exception is the first page
-below the initial window, which has no lead time — NVDA reads its line the
-moment the cursor lands, before the render that same movement triggered can
-land, and does not re-read a line that fills in afterwards. That page's text is
-never spoken. Slowing the read from 850ms to 4000ms per keystroke does not
-recover it, so it is not a race a slower reader wins.
+The text layer used to share the much tighter 600px ring that decides which
+pages are drawn. Measured under NVDA on 2026-09-21, that left the first page
+below the initial window read as `blank`, with its text never spoken. The fix
+was to give the text layer its own, wider ring
+([#95](https://github.com/owenpkent/folio/issues/95), closed 2026-10-07), so a
+linear read now has that lead at every page.
 
-Tracked as [#95](https://github.com/owenpkent/folio/issues/95). Closing it means
-either keeping the text layer mounted for pages outside the raster ring (it is
-DOM nodes, not a raster, so it is cheap next to the backing store the
-optimisation is actually protecting), widening the ring that gates the text
-layer independently of the one that gates rasterising, or marking a page
-`aria-busy` while its text is pending so a screen reader is told to wait rather
-than told `blank`.
+What remains is a browse-mode jump of more than 2400px, such as `Ctrl+End` on a
+long document. It can land on a page before its text exists, and it has not been
+measured with NVDA since the change.
 
 Note for anyone writing an ACR from this: the assistive technology reaches the
-text through the platform API correctly. The defect is that the content is
+text through the platform API correctly. Where the gap remains, the content is
 absent from the DOM at the moment it is asked for, which is why a static
 accessibility scan of any single snapshot finds nothing wrong.
 
@@ -198,16 +189,14 @@ provided for that graphic"* (ISO 14289-1 7.13).
 ### New editing controls are not all keyboard-operable
 
 Two tools added since the last review of this page land at different points
-along WCAG 2.1.1 (Keyboard). The check-mark catcher (`edit.addCheckmark`,
-`src/features/editing/EditLayer.tsx`) is a real, labelled button whose handler
-checks `e.detail === 0` (the standard signal for a non-pointer activation) and
-places the mark at page center instead of at pointer coordinates, so a
-keyboard user can Tab to it and press Enter (nothing shifts focus into it
-automatically when the tool arms, so it must be found by tabbing rather than
-landed on directly). The image-edit tool's click-catcher (`imageedit.toggle`,
-`src/features/imageedit/ImageEditLayer.tsx`) now checks `e.detail === 0` too:
-activating it by keyboard selects the first editable image on the page, or
-announces `'No editable image on this page.'` (assertively, via
+along WCAG 2.1.1 (Keyboard). The check-mark tool (`edit.addCheckmark`) uses the
+shared click-to-place mode (`src/features/placement/`). When it arms, focus moves
+to a banner button, **Place in the middle**, so a keyboard user presses Enter to
+place the mark at the center of the current page and can then move it with the
+arrow keys. The image-edit tool's click-catcher (`imageedit.toggle`,
+`src/features/imageedit/ImageEditLayer.tsx`) checks `e.detail === 0` (the
+standard signal for a non-pointer activation): activating it by keyboard
+selects the first editable image on the page, or announces `'No editable image on this page.'` (assertively, via
 `src/a11y/announcer.ts`) when there is none, instead of running the handler
 with `clientX = clientY = 0` as before. That reaches only the *first*
 editable image, though: a page with more than one still needs a pointer to

@@ -48,7 +48,7 @@ export function resolutionBracketQuery(dpr: number): string {
 /**
  * Call `onChange` whenever the device pixel ratio changes. Returns a teardown.
  *
- * Safe where `matchMedia` is unavailable (jsdom): falls back to the poll.
+ * Safe where `matchMedia` is unavailable: falls back to the poll.
  */
 export function watchDevicePixelRatio(onChange: () => void): () => void {
   let mql: MediaQueryList | null = null;
