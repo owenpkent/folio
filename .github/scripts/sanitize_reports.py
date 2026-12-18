@@ -21,6 +21,12 @@ A result the code itself suppresses (Semgrep's `nosemgrep` comment) is left
 out. SARIF keeps such results and only marks them, and the mark would be lost
 in the rebuild, turning a triaged match back into a finding.
 
+A report's format is decided from its name, case-insensitively: `.sarif` is
+rebuilt, `npm-audit.json`, `cargo-audit.json` and `pip-audit.json` are the
+audit reports below, and anything else is an error and is never copied. The
+name used throughout (format, output file, MANIFEST, REQUIRED, step outputs) is
+the bare name as spelled by the first of --require, --failed, REPORT.
+
 Audit JSON (npm, cargo, pip) holds package names and advisory data, not
 scanned content, and is copied unchanged, but only if it has the shape of that
 audit's report. An audit that could not reach its registry can still print
@@ -109,24 +115,74 @@ def clean_location(loc: Any) -> "dict | None":
 def is_suppressed(res: dict) -> bool:
     """Whether the code suppresses this result (a `nosemgrep` comment, say).
 
-    Every suppression on it must be accepted, which is also what a missing
-    status means: one that is under review or was rejected leaves it a finding.
+    Every suppression on it must be a well-formed one: an object whose `kind`
+    (required by SARIF 2.1.0) is "inSource" or "external", and whose status is
+    accepted, which is also what a missing status means. One that is under
+    review, was rejected, or is malformed (`{}`, `null`, an unknown kind)
+    leaves it a finding. file_security_issues.py carries an identical copy of
+    this predicate (the two scripts ship separately); keep them in step.
     """
     marks = res.get("suppressions")
     return (
         isinstance(marks, list)
         and bool(marks)
-        and all(isinstance(m, dict) and m.get("status", "accepted") == "accepted" for m in marks)
+        and all(
+            isinstance(m, dict)
+            and m.get("kind") in ("inSource", "external")
+            and m.get("status", "accepted") == "accepted"
+            for m in marks
+        )
     )
 
 
 def check_audit(name: str, data: Any) -> None:
+    name = name.lower()
     shape = AUDIT_SHAPES.get(name)
     if shape is None:
-        return
+        raise ValueError("not a report format this script recognises")
     key, kind = shape
     if not isinstance(data, dict) or not isinstance(data.get(key), kind):
         raise ValueError(f"not an audit report (no `{key}` section)")
+    # Publish only what file_security_issues.py can read: package names,
+    # versions and advisory ids must be strings (names and ids non-empty).
+    if name == "pip-audit.json":
+        for dep in data[key]:
+            if not isinstance(dep, dict) or not _nonempty(dep.get("name")):
+                raise ValueError("pip report has a dependency without a string name")
+            if dep.get("version") is not None and not isinstance(dep["version"], str):
+                raise ValueError("pip report has a non-string version")
+            vulns = dep.get("vulns") or []
+            if not isinstance(vulns, list) or not all(
+                isinstance(v, dict) and _nonempty(v.get("id")) for v in vulns
+            ):
+                raise ValueError("pip report has a vulnerability without a string id")
+    elif name == "cargo-audit.json":
+        items = data[key].get("list") or []
+        if not isinstance(items, list):
+            raise ValueError("cargo report `list` is not a list")
+        for item in items:
+            pkg = item.get("package") if isinstance(item, dict) else None
+            adv = item.get("advisory") if isinstance(item, dict) else None
+            if not isinstance(pkg, dict) or not isinstance(adv, dict):
+                raise ValueError("cargo report has a malformed vulnerability entry")
+            for value in (pkg.get("name"), adv.get("id")):
+                if value is not None and not _nonempty(value):
+                    raise ValueError("cargo report has a non-string name or id")
+    else:
+        for pkg, vuln in data[key].items():
+            via = vuln.get("via") if isinstance(vuln, dict) else None
+            if not isinstance(vuln, dict) or not isinstance(via or [], list):
+                raise ValueError(f"npm report entry {pkg!r:.60} is malformed")
+            for adv in via or []:
+                if isinstance(adv, dict) and (
+                    not isinstance(adv.get("url") or "", str)
+                    or (adv.get("name") is not None and not _nonempty(adv["name"]))
+                ):
+                    raise ValueError(f"npm report entry {pkg!r:.60} has a non-string name or url")
+
+
+def _nonempty(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
 
 
 def sanitize_sarif(data: Any) -> "tuple[dict, int]":
@@ -171,6 +227,18 @@ def sanitize_sarif(data: Any) -> "tuple[dict, int]":
     return {"version": data.get("version", "2.1.0"), "runs": runs}, suppressed
 
 
+def _same_report(a: str, b: str) -> bool:
+    """Whether two spellings are one file: the same normalized path, or (both
+    existing) the same file by identity, which also covers a case-insensitive
+    volume on a platform whose normcase keeps case (macOS)."""
+    if os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b)):
+        return True
+    try:
+        return os.path.exists(a) and os.path.exists(b) and os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def record_outputs(written: "list[str]") -> None:
     """One step output per report written: gitleaks.sarif -> gitleaks_sarif=true."""
     path = os.environ.get("GITHUB_OUTPUT")
@@ -196,15 +264,40 @@ def main(argv: "list[str]") -> int:
     if out_dir.exists() and any(out_dir.iterdir()):
         print(f"::error::{out_dir} is not empty; sanitized output needs a fresh folder")
         return 2
+
+    # One identity per report. Spellings of one file (`./semgrep.sarif`,
+    # `SEMGREP.sarif` on a case-folding filesystem) collapse into one entry,
+    # judged by `_same_report`. The entry's name is the bare name as spelled by
+    # the first of --require, --failed, REPORT (in that order), and that one
+    # name drives format detection, the output file, the MANIFEST, REQUIRED and
+    # the step outputs. Two different files whose bare names match
+    # case-insensitively are not something to guess about: an error.
+    entries: "list[tuple[str, str]]" = []  # (spelled path, canonical name)
+    for spelled in [*args.require, *args.failed, *args.reports]:
+        bare = Path(spelled).name
+        for known, name in entries:
+            if _same_report(known, spelled):
+                break
+            if name.casefold() == bare.casefold():
+                print(f"::error::two different paths named {bare}: {known} and {spelled}")
+                return 2
+        else:
+            entries.append((spelled, bare))
+    sources = {name: spelled for spelled, name in entries}
+
+    def canonical(spelled: str) -> str:
+        return next(name for known, name in entries if _same_report(known, spelled))
+
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    names = list(dict.fromkeys([*args.reports, *args.require, *args.failed]))
-    required = set(args.require)
-    broken = set(args.failed)
+    broken = {canonical(n) for n in args.failed}
+    # What the run owed: --require and --failed names (a failed scanner applied).
+    owed = list(dict.fromkeys(canonical(n) for n in [*args.require, *args.failed]))
+    required = set(owed)
     written: "list[str]" = []
     failed = 0
-    for name in names:
-        src = Path(name)
+    for name in sources:
+        src = Path(sources[name])
         if name in broken:
             print(f"::error::{name} was not published: its scanner did not succeed")
             failed += 1
@@ -214,27 +307,28 @@ def main(argv: "list[str]") -> int:
                 print(f"::error::{name} is missing: its scanner applies but wrote no report")
                 failed += 1
             continue
-        dest = out_dir / src.name
+        dest = out_dir / name
         try:
-            if src.suffix == ".sarif":
+            if name.lower().endswith(".sarif"):
                 clean, suppressed = sanitize_sarif(json.loads(src.read_text(encoding="utf-8")))
                 dest.write_text(json.dumps(clean), encoding="utf-8")
                 count = sum(len(r["results"]) for r in clean["runs"])
                 left_out = f", {suppressed} suppressed in source left out" if suppressed else ""
-                print(f"{src.name}: {count} result(s) rebuilt from rule metadata{left_out}")
+                print(f"{name}: {count} result(s) rebuilt from rule metadata{left_out}")
             else:
                 # Must parse, and be that audit's report and not an error response.
-                check_audit(src.name, json.loads(src.read_text(encoding="utf-8")))
+                check_audit(name, json.loads(src.read_text(encoding="utf-8")))
                 shutil.copyfile(src, dest)
-                print(f"{src.name}: copied")
-            written.append(src.name)
+                print(f"{name}: copied")
+            written.append(name)
         except (OSError, ValueError, AttributeError, TypeError) as error:
             # Never leave a partial copy behind: it could hold matched text.
             dest.unlink(missing_ok=True)
-            print(f"::error::{src.name} could not be sanitized and was not published: {error}")
+            print(f"::error::{name} could not be sanitized and was not published: {error}")
             failed += 1
     (out_dir / "MANIFEST").write_text("".join(f"{n}\n" for n in written), encoding="utf-8")
-    (out_dir / "REQUIRED").write_text("".join(f"{n}\n" for n in args.require), encoding="utf-8")
+    # Bare names, like the MANIFEST, also when a path was given.
+    (out_dir / "REQUIRED").write_text("".join(f"{n}\n" for n in owed), encoding="utf-8")
     record_outputs(written)
     return 1 if failed else 0
 

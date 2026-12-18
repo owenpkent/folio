@@ -21,12 +21,104 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  scan:
-    name: gitleaks + semgrep + zizmor + deps
+  # pip-audit gets a job of its own. Auditing a project's dependencies makes pip
+  # resolve them, and for a source requirement (`.`, an sdist, a git URL) that
+  # runs the dependency's build backend (setup.py), which is arbitrary code. In
+  # the scan job it would run after gitleaks, Semgrep and zizmor wrote their
+  # reports and before the sanitizer reads them. Here it has read-only access to
+  # nothing but its own checkout, and what it produces is treated as untrusted:
+  # the scan job downloads that one artifact by id and the sanitizer's shape
+  # check still applies, since the build code could forge the report.
+  pip-audit:
+    name: pip-audit
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      applies: ${{ steps.decide.outputs.applies }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      # Decided first, in a step of its own, so the answer survives a later
+      # failure. See .github/scripts/python_deps.py for the rules: a
+      # requirements.txt is audited with -r; a pyproject.toml with a [project]
+      # table with `.`; Poetry or PEP 735 dependency groups alone are
+      # unsupported by pip-audit and fail the audit step with an error rather
+      # than read as "no dependencies". A tool-only pyproject (just
+      # [tool.ruff], say) does not apply. One that does not parse applies.
+      - name: Do Python dependencies apply?
+        id: decide
+        run: python .github/scripts/python_deps.py
+      # The report folder is chosen here, before any dependency code runs, and
+      # both the audit and the upload read this one value. The audit step
+      # builds the project's dependencies and could rewrite its own
+      # GITHUB_OUTPUT, so nothing that step outputs may name what is uploaded.
+      # It is a fresh folder outside the checkout, so a pip-audit.json
+      # committed in the repo (or left by an earlier step) can never be
+      # uploaded as this run's audit.
+      - name: Choose the report folder
+        id: reportdir
+        if: ${{ steps.decide.outputs.applies == 'true' }}
+        run: |
+          set -e
+          dir=$(mktemp -d "$RUNNER_TEMP/pip-audit-XXXXXX")
+          [ -d "$dir" ] && [ -z "$(ls -A "$dir")" ] || { echo "::error::could not create an empty report folder"; exit 1; }
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+      - name: pip-audit
+        id: audit
+        if: ${{ steps.decide.outputs.applies == 'true' }}
+        env:
+          REPORT_DIR: ${{ steps.reportdir.outputs.dir }}
+          MODE: ${{ steps.decide.outputs.mode }}
+          NOTE: ${{ steps.decide.outputs.note }}
+        run: |
+          [ -n "$REPORT_DIR" ] && [ -d "$REPORT_DIR" ] || { echo "::error::no report folder"; exit 1; }
+          if [ "$MODE" = unsupported ]; then
+            echo "::error::$NOTE"
+            exit 1
+          fi
+          [ -z "$NOTE" ] || echo "::warning::$NOTE"
+          pip install pip-audit
+          # Audit the project's own dependencies, not the runner's Python.
+          if [ "$MODE" = requirements ]; then target=(-r requirements.txt); else target=(.); fi
+          pip-audit "${target[@]}" -f json -o "$REPORT_DIR/pip-audit.json" || true
+          python -c "import json, sys; d = json.load(open(sys.argv[1])); assert 'dependencies' in d" "$REPORT_DIR/pip-audit.json"
+      # Only after a successful audit: a failed one has no report of its own
+      # to publish, and the scan job fails closed on the missing artifact id.
+      # The report is untrusted either way. Kept 30 days, not 1: re-running
+      # failed jobs reuses this (successful) job's artifact id for up to 30
+      # days, and the scan job's download must still find it then. It is a few
+      # KB. An expired or missing artifact fails the scan's download step, so
+      # RAN_PIP reads failure and the sanitizer does not publish a pip report.
+      - name: Upload raw report
+        id: upload
+        if: ${{ !cancelled() && steps.audit.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pip-audit-raw
+          retention-days: 30
+          if-no-files-found: error
+          path: ${{ steps.reportdir.outputs.dir }}/pip-audit.json
+
+  scan:
+    name: gitleaks + semgrep + zizmor + deps
+    runs-on: ubuntu-latest
+    needs: pip-audit
+    # A failed pip-audit job must not skip the scan: its other reports are
+    # still wanted, and the sanitizer records that the pip report is owed.
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
       pull-requests: write   # reviewdog posts inline PR review comments (PR runs only)
+    outputs:
+      # Pinned by id so open-issues cannot pick up an artifact of the same name
+      # uploaded by code running in another job.
+      reports-artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
@@ -90,16 +182,11 @@ jobs:
       - name: zizmor (workflows audit, SARIF)
         id: zizmor
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && hashFiles('.github/workflows/**') != '' }}
-        run: zizmor --format sarif .github/workflows/ > zizmor.sarif || true
+        # Exit codes 10 and up mean findings; anything else non-zero is a
+        # failed run, which must fail the step so the sanitizer drops it.
+        run: zizmor --format sarif .github/workflows/ > zizmor.sarif || [ $? -ge 10 ]
 
-      # ---- dep audits ----
-      - name: pip-audit (if Python deps present)
-        id: pip
-        if: ${{ !cancelled() && steps.python.outcome == 'success' && hashFiles('requirements.txt', 'pyproject.toml') != '' }}
-        run: |
-          pip install pip-audit
-          pip-audit -f json -o pip-audit.json || true
-          python -c "import json; d = json.load(open('pip-audit.json')); assert 'dependencies' in d"
+      # ---- dep audits (pip-audit runs in its own job, above) ----
       # The audits exit non-zero when they find something, which is not a
       # failure here, so their exit code is ignored. What is checked is that
       # each wrote a report that parses: an empty or broken report would
@@ -122,6 +209,26 @@ jobs:
           [ -f "$lock" ] || lock=src-tauri/Cargo.lock
           cargo audit --file "$lock" --json > cargo-audit.json || true
           python -c "import json; d = json.load(open('cargo-audit.json')); assert 'vulnerabilities' in d"
+
+      # The pip-audit report comes from the pip-audit job, which may have run
+      # a dependency's build code, so it is untrusted input like any other:
+      # fetched by the exact artifact id that job published, into a fresh
+      # folder, and only then copied to where the sanitizer expects it. Any
+      # pip-audit.json already in the checkout is removed first.
+      - name: Download pip-audit report
+        id: pipdl
+        if: ${{ !cancelled() && needs.pip-audit.outputs.artifact-id != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.pip-audit.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/pip-audit-raw
+      - name: Place pip-audit report
+        id: pipplace
+        if: ${{ !cancelled() && steps.pipdl.outcome == 'success' }}
+        run: |
+          rm -f pip-audit.json
+          cp "$RUNNER_TEMP/pip-audit-raw/pip-audit.json" pip-audit.json
 
       # Before anything reads or uploads the reports: write sanitized copies
       # (SARIF rebuilt from rule metadata, so no matched text) plus a MANIFEST
@@ -154,13 +261,18 @@ jobs:
           NEED_ZIZMOR: ${{ hashFiles('.github/workflows/**') != '' }}
           NEED_NPM: ${{ hashFiles('package.json') != '' }}
           NEED_CARGO: ${{ hashFiles('Cargo.lock', 'src-tauri/Cargo.lock') != '' }}
-          NEED_PIP: ${{ hashFiles('requirements.txt', 'pyproject.toml') != '' }}
+          # Fail closed: only an explicit 'false' from the pip-audit job means
+          # no Python dependencies. An empty output (that job failed before
+          # deciding) still requires the report.
+          NEED_PIP: ${{ needs.pip-audit.outputs.applies != 'false' }}
           RAN_GITLEAKS: ${{ steps.gitleaks.outcome }}
           RAN_SEMGREP: ${{ steps.semgrep.outcome }}
           RAN_ZIZMOR: ${{ steps.zizmor.outcome }}
           RAN_NPM: ${{ steps.npm.outcome }}
           RAN_CARGO: ${{ steps.cargo.outcome }}
-          RAN_PIP: ${{ steps.pip.outcome }}
+          # Success needs the audit job AND the download and placement of its
+          # report to have succeeded.
+          RAN_PIP: ${{ needs.pip-audit.result == 'success' && steps.pipplace.outcome == 'success' && 'success' || 'failure' }}
         run: |
           need=()
           report() {  # NAME APPLIES OUTCOME
@@ -184,6 +296,7 @@ jobs:
       # have been sanitized, not the whole step to have succeeded: an empty
       # cargo audit fails the sanitizer after it has written the SARIF.
       - name: Install reviewdog
+        id: reviewdog
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         run: |
           RD_VER=0.20.3
@@ -193,21 +306,21 @@ jobs:
           echo "${RD_SHA256}  rd.tgz" | sha256sum -c -
           sudo tar -xzf rd.tgz -C /usr/local/bin reviewdog
       - name: "reviewdog: gitleaks"
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.sanitize.outputs.gitleaks_sarif == 'true' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.reviewdog.outcome == 'success' && steps.sanitize.outputs.gitleaks_sarif == 'true' }}
         env: { REVIEWDOG_GITHUB_API_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
           f="$RUNNER_TEMP/security-reports/gitleaks.sarif"
           [ -f "$f" ] || exit 0
           reviewdog -f=sarif -name=gitleaks -reporter=github-pr-review -level=warning < "$f" || true
       - name: "reviewdog: semgrep"
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.sanitize.outputs.semgrep_sarif == 'true' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.reviewdog.outcome == 'success' && steps.sanitize.outputs.semgrep_sarif == 'true' }}
         env: { REVIEWDOG_GITHUB_API_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
           f="$RUNNER_TEMP/security-reports/semgrep.sarif"
           [ -f "$f" ] || exit 0
           reviewdog -f=sarif -name=semgrep -reporter=github-pr-review -level=warning < "$f" || true
       - name: "reviewdog: zizmor"
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.sanitize.outputs.zizmor_sarif == 'true' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.reviewdog.outcome == 'success' && steps.sanitize.outputs.zizmor_sarif == 'true' }}
         env: { REVIEWDOG_GITHUB_API_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
           f="$RUNNER_TEMP/security-reports/zizmor.sarif"
@@ -216,12 +329,16 @@ jobs:
 
       # The folder holds only this run's sanitized output, so it is safe to
       # upload even after a failed step.
+      # No continue-on-error: open-issues downloads this by the id the upload
+      # publishes, so a failed upload must fail here rather than leave the
+      # filer with nothing (it fails loudly on a missing id as well).
       - name: Upload artifacts
+        id: upload
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        continue-on-error: true
         with:
           name: security-reports
+          if-no-files-found: error
           retention-days: 7   # Actions artifact quota is small and shared; reports are only needed for the same run
           path: ${{ runner.temp }}/security-reports/
 
@@ -233,16 +350,25 @@ jobs:
       contents: read
       id-token: write
       security-events: write
+    outputs:
+      # The artifact the upload step published, so open-issues fetches that
+      # one by id. Empty when Scorecard or its upload failed.
+      artifact-id: ${{ steps.scorecard-upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
+      # A scorecard.sarif committed in the checkout must not stand in for this
+      # run's result if the action fails.
+      - run: rm -f scorecard.sarif
       - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        id: scorecard
         with:
           results_file: scorecard.sarif
           results_format: sarif
           publish_results: false
       - name: Upload Scorecard SARIF
-        if: always()
+        id: scorecard-upload
+        if: ${{ !cancelled() && steps.scorecard.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         continue-on-error: true
         with:
@@ -266,28 +392,46 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      # The scan reports by name, and required: if they are missing or fail
-      # digest verification this job fails, rather than filing nothing and
-      # reading as "nothing found".
+      # The scan's reports, by the exact artifact id the scan job published
+      # (not by name: an artifact of that name could be uploaded by code in
+      # another job), and required: a missing id, or files that fail digest
+      # verification, fail this job rather than file nothing and read as
+      # "nothing found".
+      - name: Require the scan's artifact id
+        env:
+          ARTIFACT_ID: ${{ needs.scan.outputs.reports-artifact-id }}
+        run: |
+          if [ -z "$ARTIFACT_ID" ]; then
+            echo "::error::the scan job published no security-reports artifact id"
+            exit 1
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         id: download
         with:
-          name: security-reports
+          artifact-ids: ${{ needs.scan.outputs.reports-artifact-id }}
+          merge-multiple: true
           path: artifacts/security-reports
       # Scorecard is optional: it may not have uploaded. Its folder is read
       # only if this download succeeded, because v8 extracts files before it
-      # checks their digests and a failed check can leave them on disk.
+      # checks their digests and a failed check can leave them on disk, and
+      # only if the Scorecard job itself succeeded.
+      # By artifact id, like the scan's reports: an artifact of the same name
+      # could come from another job while Scorecard's own upload failed. No id
+      # means Scorecard was skipped or failed, and the download is skipped.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         id: scorecard
+        if: ${{ needs.scorecard.outputs.artifact-id != '' }}
         continue-on-error: true
         with:
-          name: scorecard-sarif
+          artifact-ids: ${{ needs.scorecard.outputs.artifact-id }}
+          merge-multiple: true
           path: artifacts/scorecard
       - name: File issues for high/critical findings
         if: steps.download.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
-          SCORECARD_OK: ${{ steps.scorecard.outcome == 'success' }}
+          # Both: the artifact downloaded, and the scorecard job itself succeeded.
+          SCORECARD_OK: ${{ steps.scorecard.outcome == 'success' && needs.scorecard.result == 'success' }}
         # Reads only the reports the scan's MANIFEST lists, and requires every
         # report on the scan's REQUIRED list as well as the scanners that
         # always run; files from SARIF and the npm, cargo and pip
