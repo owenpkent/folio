@@ -116,7 +116,7 @@ vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => {
 
 import { invertKeepingAlpha, PdfJsEngine } from './PdfJsEngine';
 
-/** jsdom has no canvas backend; the engine only needs these two to answer. */
+/** Keeps real rendering out of these tests; the engine only needs these two to answer. */
 function stubCanvas(): void {
   HTMLCanvasElement.prototype.getContext = (() => ({
     save: () => {},
