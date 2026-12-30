@@ -89,10 +89,11 @@ an executable and not a DLL. Through 1.1.0 it went by extension alone and
 the installer, and the `folio.exe` and `uninstall.exe` it extracts from it into
 a directory made for that run. Each must have a valid signature from the
 certificate pinned in the sign script, with a timestamp. It needs 7-Zip
-(`winget install 7zip.7zip`). Nothing runs it for you. Run it twice: after the
-build, and again with `-Setup <file>` on the installer downloaded back from
-the draft release (step 4), which is the file users will get. It vouches only
-for the file it is pointed at, and it does not check the updater signature.
+(`winget install 7zip.7zip`), which it stops if the extraction stalls. Steps 3
+and 4 run it for you, on the staged installer and again on the one downloaded
+back from the draft release. To check a build straight away, or any installer
+file: `npm run release:verify -- -Version <ver>` or `-Setup <file>`. It vouches
+only for the file it is pointed at; the updater signature is checked in step 3.
 
 The sign script does fail on its own, with the reason, where skipping would
 hide a problem on the signing host: the pinned certificate is in the store but
@@ -182,27 +183,12 @@ npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":fal
 Only the eToken PIN prompts; no minisign password needed. The installer is still
 EV-signed and fully installable, but there is **no `.sig`**, so **omit
 `latest.json`** when publishing (a manifest with an empty signature is rejected
-by clients). Trade-off: installs from this build cannot auto-update until a
+by clients). Steps 3 and 4 need the `.sig`, so for this build run
+`npm run release:verify` on the installer and attach it by hand. Trade-off: installs from this build cannot auto-update until a
 *later* release ships with a valid `.sig` — so the **next** release must set both
 env vars and include `latest.json`.
 
-### 3. Generate the update manifest
-
-```bash
-npm run release:manifest -- --version <ver> --notes "What changed"
-# equivalently: node scripts/generate-latest.mjs --version <ver> --notes "What changed"
-```
-
-Writes `release/latest.json` with the `windows-x86_64` entry (the `.sig` contents
-+ the GitHub download URL the updater fetches). The script reads the `.sig`
-sidecar from the bundle output, so step 2 must have produced it.
-
-It does not check the installer's signatures, and it copies the `.sig` without
-checking it against the installer. Run `npm run release:verify` (step 2)
-first, and do not rebuild between this step and the upload: a rebuild replaces
-the installer and its `.sig` under the same names.
-
-### 3b. Generate SBOMs (recommended)
+### 2b. Generate SBOMs (recommended)
 
 Ship a CycloneDX Software Bill of Materials per release so downstream users can
 audit what's inside the binary. Folio has two dependency graphs:
@@ -214,9 +200,44 @@ npm run release:sbom   # writes both SBOMs into release/sbom/ (Folio_<ver>_sbom.
 The Rust side needs `cargo-cyclonedx` (`cargo install cargo-cyclonedx` once); the npm
 side runs `@cyclonedx/cyclonedx-npm` via `npx` with no install.
 
-Attach both to the GitHub release in step 4 so the SBOM travels with the binary.
-`release/sbom/` keeps every earlier version's SBOMs too, so attach this
-version's two files by name, not the whole directory.
+Do this before step 3: staging picks up this version's two files from
+`release/sbom/` (which keeps every earlier version's too) and they are uploaded
+with the installer. An SBOM generated after staging is not part of the release
+set, and the draft check refuses a release that holds one.
+
+### 3. Stage and verify the release set
+
+```bash
+npm run release:stage -- --version <ver> --notes "What changed"
+```
+
+The rule from here on: **the files that are published are the files that were
+verified.** Staging copies the installer and its `.sig` out of the build output
+once, into a new folder `release/staged/<ver>-<random>/` (one per attempt), with
+this version's SBOMs. Nothing after this step reads the build output, so a
+rebuild, or a second attempt at the same version, cannot change what gets
+uploaded.
+
+On the staged copies it then checks:
+
+- the three Authenticode signatures, with
+  [`scripts/verify-release.ps1`](../scripts/verify-release.ps1), and that the
+  installer and `folio.exe` carry this version;
+- the updater signature (`.sig`) against the installer, with the public key in
+  `tauri.conf.json`, and that it was made for this file name and this version.
+  The installed app refuses an update whose signed version differs from the one
+  the manifest announces, so a pair left over from another version stops here.
+
+Only when all of that passes does it write `latest.json` (the `windows-x86_64`
+entry: the `.sig` contents and the GitHub download URL) and `attempt.json`, the
+list of files to upload with their SHA-256. If anything fails it writes neither
+and removes the folder. There is no flag to skip a check.
+
+The build output is found under `src-tauri/target`, or under `CARGO_TARGET_DIR`
+when that is set to an absolute path. Otherwise pass `--bundle-dir <folder>`.
+
+Run the launch check above on the staged installer if you have not run it yet:
+that copy is the one that ships.
 
 ### 4. Publish the GitHub Release
 
@@ -229,14 +250,25 @@ Create it as a **draft** first, verify, then publish:
 
 ```bash
 git tag v<ver> && git push origin v<ver>
-gh release create v<ver> --draft --verify-tag \
-  --title "Folio <ver>" \
-  --notes-file <notes.md> \
-  "src-tauri/target/release/bundle/nsis/Folio_<ver>_x64-setup.exe" \
-  release/latest.json \
-  release/sbom/Folio_<ver>_sbom.npm.cyclonedx.json \
-  release/sbom/Folio_<ver>_sbom.cargo.cyclonedx.json
+npm run release:upload -- --version <ver> --notes-file <notes.md>
 ```
+
+`release:upload` puts the staged files, and only those, on the draft release
+`v<ver>` (creating it if there is none), then runs the draft check below. Do
+not attach files by hand.
+
+It can be run again after any failure, without rebuilding or restaging. It
+asks GitHub what the draft already holds, with the SHA-256 GitHub computed for
+each file, and goes by that: an upload whose reply was lost counts as done, a
+file that never arrived is sent again, and it stops without uploading if the
+draft holds a file that is not staged, an unfinished upload, or different bytes
+under a staged name (delete that asset, or the draft, and run it again). It
+also stops if two drafts carry the tag, and it never changes a published
+release.
+
+If the version was staged more than once, it asks which attempt to use
+(`--attempt <folder name>`). Once the release is published, delete
+`release/staged/`.
 
 Write the notes from the CHANGELOG section for `<ver>`. If an earlier version
 was cut in the CHANGELOG but never published (0.8.0 was; 0.8.1 shipped it),
@@ -244,14 +276,19 @@ users are coming from the last *published* release, so include that section
 too. Any change that breaks something for an existing user (a file format no
 longer read, a setting removed) gets an upgrade note at the top.
 
-Before publishing, download the draft's installer and `latest.json` back
-(`gh release download v<ver> -D <dir>`) and compare them with the local files
-(SHA-256 for the installer, byte-for-byte for the manifest). Then check the
-downloaded installer itself:
+The draft check is what stands between a draft and **Publish**. `release:upload`
+ends with it; to run it on its own:
 
-```powershell
-npm run release:verify -- -Setup <dir>\Folio_<ver>_x64-setup.exe
+```bash
+npm run release:check-draft -- --version <ver>
 ```
+
+It downloads every file of the release into a new folder, requires exactly the
+staged files with the staged hashes (nothing missing, nothing extra), and runs
+the step 3 checks again on the downloaded copies, which are the ones users
+will get. A draft that fails it is not published. It also works on a published
+release, and on a machine where nothing is staged (it then checks the release
+on its own).
 
 `latest.json` **must** be attached so
 `.../releases/latest/download/latest.json` resolves. Then walk

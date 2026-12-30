@@ -9,6 +9,9 @@
     certificate store makes it do. Nothing is signed and no certificate store
     is read: the functions are loaded with -DefineOnly and given fixtures.
 
+    Also covers what scripts/verify-release.ps1 does when it cannot do its
+    job: wrong usage, a missing installer, and a 7-Zip that never finishes.
+
     Runs on any Windows machine, with or without the signing token:
 
         npm run test:sign-script
@@ -154,6 +157,38 @@ try {
 
     $message = (Get-SigningDecision -Store @(New-Cert ('C' * 40) $ours $later) -Pin $pin -Now $now).Message
     Check 'the renewal message names the thumbprint to pin' ($message -like ('*' + ('c' * 40) + '*')) $true
+
+    # --- The verify script, when it cannot do its job --------------------
+    $verify = Join-Path $PSScriptRoot 'verify-release.ps1'
+    $setupFixture = New-Fixture 'Fixture_setup.exe' $exeBytes
+    function Invoke-Verify([string[]]$Arguments) {
+        $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $verify @Arguments 2>&1 | Out-String
+        return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output }
+    }
+    Check 'verify: no arguments is a usage error' (Invoke-Verify @()).ExitCode 2
+    Check 'verify: a version that is not a version is a usage error' (Invoke-Verify @('-Version', '1.2')).ExitCode 2
+    $notAVersion = Invoke-Verify @('-Setup', $setupFixture, '-ExpectVersion', 'latest')
+    Check 'verify: an expected version that is not a version is a usage error' $notAVersion.ExitCode 2
+    Check 'verify: a missing installer fails' (Invoke-Verify @('-Setup', (Join-Path $work 'absent.exe'))).ExitCode 1
+
+    # A stand-in for 7-Zip that runs for a minute: a batch file whose child
+    # notes its own process id. The script must give up after the five seconds
+    # it is allowed, stop the batch file and that child, and fail.
+    $slow = Join-Path $work 'slow7z.cmd'
+    $childNote = Join-Path $work 'child.pid'
+    [System.IO.File]::WriteAllText($slow, '@powershell.exe -NoProfile -Command "Set-Content -LiteralPath ''%~dp0child.pid'' -Value $PID; Start-Sleep -Seconds 60"' + "`r`n")
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $stalled = Invoke-Verify @('-Setup', $setupFixture, '-SevenZip', $slow, '-TimeoutSeconds', '5')
+    $watch.Stop()
+    Check 'verify: a 7-Zip that never finishes fails' $stalled.ExitCode 1
+    Check 'verify: and says it was stopped' ($stalled.Output -like '*did not finish in 5 seconds*') $true
+    $childId = if (Test-Path -LiteralPath $childNote) { [int](Get-Content -LiteralPath $childNote -TotalCount 1) } else { 0 }
+    Check 'verify: the stand-in had started a child' ($childId -gt 0) $true
+    Check 'verify: and that child was stopped too' ($null -eq (Get-Process -Id $childId -ErrorAction SilentlyContinue)) $true
+    Check 'verify: and does not wait for it' ($watch.Elapsed.TotalSeconds -lt 30) $true
+    $leftBehind = @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Filter 'folio-verify-*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -gt (Get-Date).AddMinutes(-2) })
+    Check 'verify: and leaves no work files behind' $leftBehind.Count 0
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
