@@ -6,6 +6,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The uninstaller is signed.** `uninstall.exe` shipped without a signature
+  through 1.1.0, so Windows showed no verified publisher for it. It now carries
+  the same OK Studio Inc. signature as the installer and the app.
+
 ## [1.1.0] - 2026-12-30
 
 ### Added

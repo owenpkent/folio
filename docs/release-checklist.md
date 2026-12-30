@@ -81,7 +81,7 @@ On the EV-cert Windows host:
 - [ ] `bundle.windows.signCommand` invokes `scripts/sign-windows.ps1` (filters vendor DLLs, retries on Defender file locks)
 - [ ] `signtool.exe` is available: on `PATH`, or installed with the Windows 10 SDK under `C:\Program Files (x86)\Windows Kits\10\bin\<ver>\x64`, where the sign script finds the newest copy itself.
 - [ ] `npx tauri build` produces `Folio_<ver>_x64-setup.exe` and a matching `Folio_<ver>_x64-setup.exe.sig` in `src-tauri/target/release/bundle/nsis/`. Sidecars only appear when `TAURI_SIGNING_PRIVATE_KEY[_PASSWORD]` are set; if missing, the build **fails** because `bundle.createUpdaterArtifacts` is `true`.
-- [ ] EV signature is valid: `Get-AuthenticodeSignature <exe> | Format-List Status, SignerCertificate` shows `Status: Valid`, signer `CN=OK Studio Inc.` (or `signtool verify /pa /v <exe>`). Never skip this: the sign script skips quietly when the token is not plugged in, and the build still succeeds.
+- [ ] `npm run release:verify -- -Version <ver>` passes: the installer, and the `folio.exe` and `uninstall.exe` inside it, are each signed by the pinned certificate and timestamped. This is the check that counts, and nothing runs it for you; `target/release/folio.exe` reads unsigned after the build and proves nothing. NSIS ignores a signing failure on the uninstaller, so a clean build log is not evidence either.
 - [ ] `release/latest.json` `signature` for `windows-x86_64` matches the contents of `Folio_<ver>_x64-setup.exe.sig`, and `pub_date` is the current UTC time
 - [ ] The build bundled every library once. `vite build` fails on its own if
       React, React DOM, scheduler or Zustand is bundled twice, or if any file is
@@ -168,6 +168,7 @@ no release workflow.
 - [ ] Regenerate the manifest: `node scripts/generate-latest.mjs --version <ver> --notes "…"`
 - [ ] `gh release create v<ver> --draft --verify-tag --title "Folio <ver>" --notes-file <notes.md> src-tauri/target/release/bundle/nsis/Folio_<ver>_x64-setup.exe release/latest.json release/sbom/Folio_<ver>_sbom.npm.cyclonedx.json release/sbom/Folio_<ver>_sbom.cargo.cyclonedx.json` (this version's SBOMs only; `release/sbom/` keeps every earlier version's too)
 - [ ] Draft assets match the local build: download the installer and `latest.json` back from the draft and compare (SHA-256 / byte-for-byte)
+- [ ] The downloaded installer is fully signed: `npm run release:verify -- -Setup <dir>\Folio_<ver>_x64-setup.exe` passes. This is the file users will get; the earlier run only covered what was in the build folder at that moment.
 - [ ] Publish the draft release
 - [ ] `curl -I https://github.com/owenpkent/folio/releases/latest/download/latest.json` returns `200` (the URL Tauri's updater hits)
 - [ ] One existing-install machine (your own) auto-updates on relaunch and lands on the new version
