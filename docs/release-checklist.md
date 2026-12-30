@@ -30,7 +30,10 @@ issue or defer the release.
       `zbus_names`, `zvariant`, `zvariant_derive` (`tauri-plugin-single-instance`'s
       `zbus` 5; they clear once the plugin ships on `zbus` 6), and `chrono`
       (an optional dependency of `serde_with` whose feature is off, so it is in
-      the lockfile but never built). Status and options in
+      the lockfile but never built). 1.1.0 shipped with a seventh, `tao` 0.37.1
+      (RUSTSEC-2026-0717, unsound: a crash on Linux when no X11 display can be
+      opened). Unlike the others it has a fix, held back for a launch test on
+      Linux (#220); once that lands the expected set is six again. Status and options in
       [SECURITY-EXCEPTIONS.md](SECURITY-EXCEPTIONS.md). Check
       first whether `cargo update -p <crate>` already clears a warning (0.8.1's
       `tokio` one did)
