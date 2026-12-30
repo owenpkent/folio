@@ -79,6 +79,23 @@ Windows 10 SDK.
 > `Get-AuthenticodeSignature <exe> | Format-List Status, SignerCertificate`
 > must show `Status: Valid` and `CN=OK Studio Inc.`
 
+Three files get the EV signature: `folio.exe`, the installer, and the
+uninstaller. NSIS hands the uninstaller to the sign command under a temporary
+name (`nstXXXX.tmp`) before packing it, so the script signs a `.tmp` when it is
+an executable and not a DLL. Through 1.1.0 it went by extension alone and
+`uninstall.exe` shipped unsigned. To check the one inside an installer:
+
+```powershell
+7z e src-tauri\target\release\bundle\nsis\Folio_<ver>_x64-setup.exe uninstall.exe -o"$env:TEMP\folio-check"
+Get-AuthenticodeSignature "$env:TEMP\folio-check\uninstall.exe" | Format-List Status, SignerCertificate
+```
+
+The script does fail the build, with the reason, in two cases where skipping
+would hide a problem on the signing host: the pinned certificate is in the
+store but has expired, or it is missing while a different OK Studio code
+signing certificate is present. The second is what a renewal looks like before
+the thumbprint is updated; see [Renewing the certificate](#renewing-the-certificate).
+
 > If `CARGO_TARGET_DIR` is set (a redirected Rust output dir), the bundles land
 > under `$CARGO_TARGET_DIR/release/bundle/nsis/`, not `src-tauri/target/…`.
 
@@ -116,6 +133,24 @@ The `.sig` must be computed over the **EV-signed** bytes. Tauri's bundler runs
 (e.g. a bolt-on `tauri signer sign` before EV signing), the `.exe` bytes change
 and the published `.sig` no longer matches, silently breaking auto-update. Do
 not split the two signatures across steps.
+
+#### Renewing the certificate
+
+The EV certificate is selected by thumbprint, and a renewed certificate has a
+new one. The certificate used through 1.1.0 (`fc22b522…`) expired on
+2026-12-31 23:59:59 UTC. Installers signed before then stay valid, because
+they are timestamped.
+
+1. Put the new thumbprint in `$Thumbprint` in
+   [`scripts/sign-windows.ps1`](../scripts/sign-windows.ps1) and in the table
+   at the top of this page. Until you do, a build with the renewed token
+   plugged in fails and prints the thumbprint it found.
+2. Build, then check all three signatures as above: the installer, the
+   `folio.exe` inside it, and the `uninstall.exe` inside it.
+
+Installed copies need nothing. The updater verifies the minisign signature,
+not the Authenticode signer, so a release signed with the renewed certificate
+installs over one signed with the old.
 
 #### EV-only fallback (no updater artifacts)
 

@@ -16,12 +16,23 @@
                        eToken, retrying up to 5 times with linear backoff
                        (mirrors alpha-osk/build/windows/sign.py and
                        MacroVox/scripts/sign-windows.ps1).
-      - everything else (.dll, .tmp, etc.) --> exit 0 without doing anything.
+      - .tmp that is an executable --> sign it the same way. NSIS hands
+                       over the uninstaller under a temporary name
+                       (nstXXXX.tmp) before it is packed into the installer,
+                       so going by the extension alone shipped uninstall.exe
+                       unsigned through 1.1.0.
+      - everything else (.dll, other .tmp, etc.) --> exit 0 without doing
+        anything.
       - missing/garbled path (e.g. literal "%1" if Tauri's substitution
         misbehaves) --> log and exit 0 so the bundle keeps moving.
 
     Cert is identified by SHA-1 thumbprint to disambiguate if multiple certs
-    are present in the user store.
+    are present in the user store. When that certificate is not in the store
+    the script skips, so dev and CI builds pass unsigned. It fails instead,
+    with the reason, in the two cases where skipping or retrying would hide
+    a real problem on the signing host: the pinned certificate has expired,
+    or a different OK Studio code signing certificate is present (a renewal
+    whose thumbprint has not been put in $Thumbprint yet).
 
 .PARAMETER Path
     Absolute path to the file Tauri wants signed. Tauri substitutes %1 in
@@ -59,9 +70,37 @@ if (-not $Path -or $Path -eq '%1' -or -not (Test-Path -LiteralPath $Path -PathTy
     exit 0
 }
 
+# True if the file is a Windows executable image that is not a DLL. Used for
+# the one file that arrives without a telling extension: the uninstaller,
+# which NSIS writes as nstXXXX.tmp and passes here before packing it.
+function Test-ExecutableImage([string]$File) {
+    try {
+        $stream = [System.IO.File]::Open($File, 'Open', 'Read', 'ReadWrite')
+        try {
+            $reader = New-Object System.IO.BinaryReader($stream)
+            if ($stream.Length -lt 0x40) { return $false }
+            if ($reader.ReadUInt16() -ne 0x5A4D) { return $false }          # "MZ"
+            $stream.Position = 0x3C
+            $pe = $reader.ReadInt32()
+            if ($pe -lt 0x40 -or $pe + 24 -gt $stream.Length) { return $false }
+            $stream.Position = $pe
+            if ($reader.ReadUInt32() -ne 0x00004550) { return $false }      # "PE\0\0"
+            $stream.Position = $pe + 22
+            $characteristics = $reader.ReadUInt16()
+            return ($characteristics -band 0x2000) -eq 0                    # not IMAGE_FILE_DLL
+        } finally {
+            $stream.Dispose()
+        }
+    } catch {
+        return $false
+    }
+}
+
 $ext = [System.IO.Path]::GetExtension($Path).ToLowerInvariant()
-if ($ext -ne '.exe' -and $ext -ne '.msi') {
-    Write-Host "[sign-windows] skip (not .exe/.msi): $Path"
+$signable = ($ext -eq '.exe' -or $ext -eq '.msi' -or
+    ($ext -eq '.tmp' -and (Test-ExecutableImage $Path)))
+if (-not $signable) {
+    Write-Host "[sign-windows] skip (not .exe/.msi or an executable .tmp): $Path"
     exit 0
 }
 
@@ -71,11 +110,33 @@ if ($ext -ne '.exe' -and $ext -ne '.msi') {
 # everywhere; a real *signed* build only happens on the EV host with the token
 # present, where this check passes and signing proceeds. String -eq is
 # case-insensitive, so the lowercase literal matches the store's uppercase.
-$certPresent = @(Get-ChildItem Cert:\CurrentUser\My -ErrorAction SilentlyContinue |
-    Where-Object { $_.Thumbprint -eq $Thumbprint }).Count -gt 0
-if (-not $certPresent) {
+$store  = @(Get-ChildItem Cert:\CurrentUser\My -ErrorAction SilentlyContinue)
+$pinned = @($store | Where-Object { $_.Thumbprint -eq $Thumbprint })
+if ($pinned.Count -eq 0) {
+    # No pinned certificate. That is the normal dev/CI case, unless another
+    # OK Studio code signing certificate is sitting in the store: then this is
+    # the signing host after a renewal, and skipping would ship an unsigned
+    # release from a build that reports success.
+    $codeSigning = '1.3.6.1.5.5.7.3.3'
+    $other = @($store | Where-Object {
+        $_.Subject -like '*OK Studio*' -and $_.HasPrivateKey -and
+        $_.NotAfter -gt (Get-Date) -and
+        ($_.EnhancedKeyUsageList | Where-Object { $_.ObjectId -eq $codeSigning })
+    })
+    if ($other.Count -gt 0) {
+        $found = ($other | ForEach-Object { $_.Thumbprint.ToLowerInvariant() }) -join ', '
+        Write-Host "[sign-windows] FAILED: the pinned certificate ($Thumbprint) is not in the store, but another OK Studio code signing certificate is: $found"
+        Write-Host "[sign-windows] If the certificate was renewed, put the new thumbprint in `$Thumbprint in scripts/sign-windows.ps1 (see docs/releasing.md, Renewing the certificate)."
+        exit 1
+    }
     Write-Host "[sign-windows] OK Studio EV cert not in store (dev/CI build) -- skipping: $Path"
     exit 0
+}
+if ($pinned[0].NotAfter -le (Get-Date)) {
+    # signtool would refuse it five times over with a message about criteria.
+    Write-Host ("[sign-windows] FAILED: the pinned certificate ($Thumbprint) expired on {0:u}." -f $pinned[0].NotAfter.ToUniversalTime())
+    Write-Host "[sign-windows] Renew it and put the new thumbprint in `$Thumbprint (see docs/releasing.md, Renewing the certificate). For an unsigned local build, unplug the token."
+    exit 1
 }
 
 # Resolve signtool.exe -- Tauri's signCommand spawns this script in a plain
