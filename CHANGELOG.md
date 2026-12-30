@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-30
+
 ### Added
 
 - **Open recent files.** The File menu lists the last 8 documents you opened
@@ -25,6 +27,22 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The list holds paths only (never page contents), stays on this computer, and
   can be cleared from the File menu. Reading positions are still keyed by
   content hash, not by path.
+
+### Security
+
+- Rust dependencies: `serde_json` 1.0.158 (RUSTSEC-2026-0649, -0650 and
+  -0659: JSON taken from a map as a raw value skipped validation, deeply
+  nested input could overflow the stack, and one error message could hold
+  invalid text), and on Linux `zbus` 5.19.2 (RUSTSEC-2026-0724 and -0740) and
+  `zvariant` 5.15.2 (RUSTSEC-2026-0741), where a crafted D-Bus message could
+  cut the app off from D-Bus or use up memory. Five yanked releases (`serde`,
+  `serde_core`, `serde_derive`, `pin-project-lite`, `field-offset`) are
+  replaced. `cargo audit` reports no vulnerabilities.
+- Known and not fixed in this release: `tao` 0.37.1 can crash on Linux when no
+  X11 display can be opened (RUSTSEC-2026-0717). A fix exists and waits on a
+  launch test on Linux
+  ([#220](https://github.com/owenpkent/folio/issues/220)). Windows and macOS
+  are not affected.
 
 ## [1.0.1] - 2026-11-26
 
@@ -1364,7 +1382,8 @@ Prepared but never published; everything below first shipped in 0.8.1.
   a security-scan CI workflow, pre-commit hooks (gitleaks + pinact), and a
   cargo-deny policy.
 
-[Unreleased]: https://github.com/owenpkent/folio/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/owenpkent/folio/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/owenpkent/folio/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/owenpkent/folio/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/owenpkent/folio/compare/v0.9.1...v1.0.0
 [0.9.1]: https://github.com/owenpkent/folio/compare/v0.9.0...v0.9.1
