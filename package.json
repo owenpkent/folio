@@ -48,10 +48,12 @@
     "test:coverage": "vitest run --coverage",
     "test:fuzz": "node scripts/run-fuzz.mjs",
     "test:corpus": "vitest run -c vitest.corpus.config.ts",
+    "test:sign-script": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-sign-windows.ps1",
     "corpus:fetch": "node scripts/corpus/fetch-pdfjs-corpus.mjs",
     "test:e2e": "playwright test",
     "test:e2e:preview": "playwright test -c playwright.preview.config.ts",
     "release:manifest": "node scripts/generate-latest.mjs",
+    "release:verify": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify-release.ps1",
     "release:sbom": "node scripts/generate-sbom.mjs",
     "fuzz": "node fuzz/run.mjs",
     "fuzz:merge": "node fuzz/run.mjs merge"

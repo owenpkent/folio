@@ -299,3 +299,11 @@ jobs:
       # updater signing key, which live only on the release host.
       - name: Tauri debug build (no bundle)
         run: npm run tauri -- build --debug --no-bundle
+
+      # The release signing script only ever runs for real on the release
+      # host. Its decisions (which files it signs, what a locked file or the
+      # certificate store makes it do) are tested here, with fixtures and no
+      # certificate.
+      - name: Sign script decisions
+        if: matrix.os == 'windows-latest'
+        run: npm run test:sign-script

@@ -74,27 +74,37 @@ Windows 10 SDK.
 > [!WARNING]
 > The sign script **skips signing quietly when the EV certificate is absent**
 > (so CI and dev builds still pass), and the build still succeeds. A release
-> built without the token plugged in is unsigned with no error. Always check the
-> result before publishing:
-> `Get-AuthenticodeSignature <exe> | Format-List Status, SignerCertificate`
-> must show `Status: Valid` and `CN=OK Studio Inc.`
+> built without the token plugged in is unsigned with no error. The same goes
+> for the uninstaller alone: NSIS ignores a signing failure on it and packs it
+> anyway. Check the result before publishing:
+> `npm run release:verify -- -Version <ver>`
 
 Three files get the EV signature: `folio.exe`, the installer, and the
 uninstaller. NSIS hands the uninstaller to the sign command under a temporary
 name (`nstXXXX.tmp`) before packing it, so the script signs a `.tmp` when it is
 an executable and not a DLL. Through 1.1.0 it went by extension alone and
-`uninstall.exe` shipped unsigned. To check the one inside an installer:
+`uninstall.exe` shipped unsigned.
 
-```powershell
-7z e src-tauri\target\release\bundle\nsis\Folio_<ver>_x64-setup.exe uninstall.exe -o"$env:TEMP\folio-check"
-Get-AuthenticodeSignature "$env:TEMP\folio-check\uninstall.exe" | Format-List Status, SignerCertificate
-```
+[`scripts/verify-release.ps1`](../scripts/verify-release.ps1) checks all three:
+the installer, and the `folio.exe` and `uninstall.exe` it extracts from it into
+a directory made for that run. Each must have a valid signature from the
+certificate pinned in the sign script, with a timestamp. It needs 7-Zip
+(`winget install 7zip.7zip`). You do not have to remember it: step 3 runs it
+and writes no manifest if it fails. Pass `-Setup <file>` to check an installer
+somewhere else, such as one downloaded back from a draft release.
 
-The script does fail the build, with the reason, in two cases where skipping
-would hide a problem on the signing host: the pinned certificate is in the
-store but has expired, or it is missing while a different OK Studio code
-signing certificate is present. The second is what a renewal looks like before
-the thumbprint is updated; see [Renewing the certificate](#renewing-the-certificate).
+The sign script does fail on its own, with the reason, where skipping would
+hide a problem on the signing host: the pinned certificate is in the store but
+has expired, it is missing while a different OK Studio code signing certificate
+is present (what a renewal looks like before the thumbprint is updated; see
+[Renewing the certificate](#renewing-the-certificate)), or a `.tmp` file
+stays unreadable after several tries, since that file may be the uninstaller.
+For `folio.exe` and the installer that stops the build. For the uninstaller it
+only shows in the build log, because NSIS carries on; the verify script is
+what catches it.
+
+Its decisions are covered by `npm run test:sign-script`, which needs no token
+and also runs in CI on Windows.
 
 > If `CARGO_TARGET_DIR` is set (a redirected Rust output dir), the bundles land
 > under `$CARGO_TARGET_DIR/release/bundle/nsis/`, not `src-tauri/target/…`.
@@ -117,9 +127,15 @@ and a release:
   the old version.
 
   ```powershell
-  7z e src-tauri\target\release\bundle\nsis\Folio_<ver>_x64-setup.exe folio.exe -r -o"$env:TEMP\folio-check"
-  & "$env:TEMP\folio-check\folio.exe"
+  $check = Join-Path $env:TEMP ("folio-check-" + [guid]::NewGuid().ToString('N'))
+  7z e src-tauri\target\release\bundle\nsis\Folio_<ver>_x64-setup.exe folio.exe -r "-o$check" -y
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$check\folio.exe")) { throw 'extraction failed' }
+  & "$check\folio.exe"
   ```
+
+  Use a new directory each time, as above. Extracting into one that already
+  holds a `folio.exe` can leave the old file in place and still report success,
+  and you would be launching the previous build.
 
   `target/release/folio.exe` would do as well, but the copy inside the
   installer is the one that ships, and also the only one whose EV signature
@@ -145,8 +161,8 @@ they are timestamped.
    [`scripts/sign-windows.ps1`](../scripts/sign-windows.ps1) and in the table
    at the top of this page. Until you do, a build with the renewed token
    plugged in fails and prints the thumbprint it found.
-2. Build, then check all three signatures as above: the installer, the
-   `folio.exe` inside it, and the `uninstall.exe` inside it.
+2. Build, then run `npm run release:verify -- -Version <ver>`. It compares
+   the signer with the new thumbprint, so it also confirms the edit took.
 
 Installed copies need nothing. The updater verifies the minisign signature,
 not the Authenticode signer, so a release signed with the renewed certificate
@@ -179,6 +195,11 @@ npm run release:manifest -- --version <ver> --notes "What changed"
 Writes `release/latest.json` with the `windows-x86_64` entry (the `.sig` contents
 + the GitHub download URL the updater fetches). The script reads the `.sig`
 sidecar from the bundle output, so step 2 must have produced it.
+
+It runs `scripts/verify-release.ps1` first and writes nothing if the installer,
+or the `folio.exe` or `uninstall.exe` inside it, is not signed. The manifest is
+what sends every installed copy to the new installer, so an unsigned build
+stops here. There is no flag to skip it.
 
 ### 3b. Generate SBOMs (recommended)
 

@@ -1,0 +1,147 @@
+#requires -Version 5.1
+<#
+.SYNOPSIS
+    Check that a built Folio installer is fully signed before it is published.
+
+.DESCRIPTION
+    A release build can succeed and still be unsigned, in whole or in part:
+    scripts/sign-windows.ps1 skips when the certificate is not in the store,
+    and NSIS ignores a signing failure on the uninstaller. Nothing in the
+    build notices. This script does, and scripts/generate-latest.mjs runs it
+    before it will write the update manifest.
+
+    It checks three files: the installer, and the folio.exe and uninstall.exe
+    packed inside it. Each must carry a valid Authenticode signature from the
+    certificate pinned in scripts/sign-windows.ps1, with a timestamp (without
+    one the signature dies when the certificate expires).
+
+    The two packed files are extracted with 7-Zip into a directory created
+    for this run and removed afterwards, so a file left over from an earlier
+    check can never be the one that is verified.
+
+    Exit code 0 means all three are signed. Anything else means do not publish.
+
+.PARAMETER Version
+    The version that was built, e.g. 1.1.0. Selects
+    src-tauri/target/release/bundle/nsis/Folio_<Version>_x64-setup.exe.
+
+.PARAMETER Setup
+    Verify this installer file instead, e.g. one downloaded back from a draft
+    release.
+
+.EXAMPLE
+    npm run release:verify -- -Version 1.1.0
+#>
+
+param(
+    [string]$Version,
+    [string]$Setup
+)
+
+$ErrorActionPreference = 'Stop'
+
+# Windows PowerShell cannot load its own Microsoft.PowerShell.Security (and so
+# has no Get-AuthenticodeSignature) when it inherits PowerShell 7's module
+# path, which is what happens when Node or npm was started from PowerShell 7.
+# Putting its own modules first makes it find the right copy.
+if ($PSVersionTable.PSEdition -ne 'Core') {
+    $env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
+}
+
+$repo = Split-Path -Parent $PSScriptRoot
+
+if (-not $Setup) {
+    if ($Version -notmatch '^\d+\.\d+\.\d+$') {
+        Write-Host 'Usage: verify-release.ps1 -Version <x.y.z>   or   -Setup <path to installer>'
+        exit 2
+    }
+    $Setup = Join-Path $repo "src-tauri\target\release\bundle\nsis\Folio_${Version}_x64-setup.exe"
+}
+if (-not (Test-Path -LiteralPath $Setup -PathType Leaf)) {
+    Write-Host "[verify-release] FAILED: installer not found: $Setup"
+    exit 1
+}
+$Setup = (Resolve-Path -LiteralPath $Setup).Path
+
+# The pinned thumbprint has one home: the sign script.
+. (Join-Path $PSScriptRoot 'sign-windows.ps1') -DefineOnly
+$ErrorActionPreference = 'Stop'
+if ($Thumbprint -notmatch '^[0-9a-fA-F]{40}$') {
+    Write-Host '[verify-release] FAILED: could not read the pinned thumbprint from scripts/sign-windows.ps1'
+    exit 1
+}
+
+$sevenZip = $null
+$onPath = Get-Command 7z.exe -ErrorAction SilentlyContinue
+if ($onPath) { $sevenZip = $onPath.Source }
+if (-not $sevenZip) {
+    foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        if (-not $root) { continue }
+        $candidate = Join-Path $root '7-Zip\7z.exe'
+        if (Test-Path -LiteralPath $candidate) { $sevenZip = $candidate; break }
+    }
+}
+if (-not $sevenZip) {
+    Write-Host '[verify-release] FAILED: 7-Zip is needed to look inside the installer. Install it (winget install 7zip.7zip) and run this again.'
+    exit 1
+}
+
+$failures = 0
+function Test-Signed([string]$Label, [string]$File) {
+    $problems = @()
+    $sig = Get-AuthenticodeSignature -LiteralPath $File
+    if ($sig.Status -ne 'Valid') {
+        $problems += "status is $($sig.Status)"
+    }
+    if (-not $sig.SignerCertificate) {
+        $problems += 'no signer'
+    } elseif ($sig.SignerCertificate.Thumbprint -ne $Thumbprint) {
+        $problems += "signed by $($sig.SignerCertificate.Thumbprint.ToLowerInvariant()), not the pinned certificate"
+    }
+    if (-not $sig.TimeStamperCertificate) {
+        $problems += 'no timestamp'
+    }
+    if ($problems.Count -gt 0) {
+        $script:failures++
+        Write-Host ("[verify-release] FAIL {0}: {1}" -f $Label, ($problems -join '; '))
+    } else {
+        Write-Host ("[verify-release] ok   {0}: signed by {1}, timestamped" -f $Label, $sig.SignerCertificate.Subject.Split(',')[0])
+    }
+}
+
+# A directory nobody else has written to: created here, under a random name.
+$work = Join-Path ([System.IO.Path]::GetTempPath()) ('folio-verify-' + [System.Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $work | Out-Null
+try {
+    Test-Signed 'installer' $Setup
+
+    $packed = @('folio.exe', 'uninstall.exe')
+    # 'Stop' would turn anything 7-Zip writes to stderr into an exception in
+    # Windows PowerShell; its exit code is what counts.
+    $ErrorActionPreference = 'Continue'
+    $log = & $sevenZip e $Setup "-o$work" @packed -y 2>&1 | Out-String
+    $ErrorActionPreference = 'Stop'
+    if ($LASTEXITCODE -ne 0) {
+        $failures++
+        Write-Host "[verify-release] FAIL extraction: 7-Zip exit $LASTEXITCODE"
+        Write-Host $log.Trim()
+    }
+    foreach ($name in $packed) {
+        $file = Join-Path $work $name
+        if (Test-Path -LiteralPath $file -PathType Leaf) {
+            Test-Signed "$name (inside the installer)" $file
+        } else {
+            $failures++
+            Write-Host "[verify-release] FAIL $name (inside the installer): not found in the installer"
+        }
+    }
+} finally {
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+if ($failures -gt 0) {
+    Write-Host "[verify-release] FAILED: $failures problem(s) in $Setup. Do not publish this build."
+    exit 1
+}
+Write-Host "[verify-release] all three signatures are good: $Setup"
+exit 0
