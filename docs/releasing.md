@@ -89,9 +89,10 @@ an executable and not a DLL. Through 1.1.0 it went by extension alone and
 the installer, and the `folio.exe` and `uninstall.exe` it extracts from it into
 a directory made for that run. Each must have a valid signature from the
 certificate pinned in the sign script, with a timestamp. It needs 7-Zip
-(`winget install 7zip.7zip`). You do not have to remember it: step 3 runs it
-and writes no manifest if it fails. Pass `-Setup <file>` to check an installer
-somewhere else, such as one downloaded back from a draft release.
+(`winget install 7zip.7zip`). Nothing runs it for you. Run it twice: after the
+build, and again with `-Setup <file>` on the installer downloaded back from
+the draft release (step 4), which is the file users will get. It vouches only
+for the file it is pointed at, and it does not check the updater signature.
 
 The sign script does fail on its own, with the reason, where skipping would
 hide a problem on the signing host: the pinned certificate is in the store but
@@ -196,10 +197,10 @@ Writes `release/latest.json` with the `windows-x86_64` entry (the `.sig` content
 + the GitHub download URL the updater fetches). The script reads the `.sig`
 sidecar from the bundle output, so step 2 must have produced it.
 
-It runs `scripts/verify-release.ps1` first and writes nothing if the installer,
-or the `folio.exe` or `uninstall.exe` inside it, is not signed. The manifest is
-what sends every installed copy to the new installer, so an unsigned build
-stops here. There is no flag to skip it.
+It does not check the installer's signatures, and it copies the `.sig` without
+checking it against the installer. Run `npm run release:verify` (step 2)
+first, and do not rebuild between this step and the upload: a rebuild replaces
+the installer and its `.sig` under the same names.
 
 ### 3b. Generate SBOMs (recommended)
 
@@ -245,7 +246,12 @@ longer read, a setting removed) gets an upgrade note at the top.
 
 Before publishing, download the draft's installer and `latest.json` back
 (`gh release download v<ver> -D <dir>`) and compare them with the local files
-(SHA-256 for the installer, byte-for-byte for the manifest).
+(SHA-256 for the installer, byte-for-byte for the manifest). Then check the
+downloaded installer itself:
+
+```powershell
+npm run release:verify -- -Setup <dir>\Folio_<ver>_x64-setup.exe
+```
 
 `latest.json` **must** be attached so
 `.../releases/latest/download/latest.json` resolves. Then walk

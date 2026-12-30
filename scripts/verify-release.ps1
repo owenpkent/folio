@@ -7,8 +7,12 @@
     A release build can succeed and still be unsigned, in whole or in part:
     scripts/sign-windows.ps1 skips when the certificate is not in the store,
     and NSIS ignores a signing failure on the uninstaller. Nothing in the
-    build notices. This script does, and scripts/generate-latest.mjs runs it
-    before it will write the update manifest.
+    build notices. This script does. Nothing runs it for you: it is a step in
+    docs/release-checklist.md, once after the build and once on the installer
+    downloaded back from the draft release.
+
+    It vouches for the one file it is pointed at. It does not check the
+    updater signature (.sig), and it cannot know which file gets uploaded.
 
     It checks three files: the installer, and the folio.exe and uninstall.exe
     packed inside it. Each must carry a valid Authenticode signature from the
@@ -26,11 +30,14 @@
     src-tauri/target/release/bundle/nsis/Folio_<Version>_x64-setup.exe.
 
 .PARAMETER Setup
-    Verify this installer file instead, e.g. one downloaded back from a draft
-    release.
+    Verify this installer file instead. Use it on the installer downloaded
+    back from the draft release: that is the file users will get.
 
 .EXAMPLE
     npm run release:verify -- -Version 1.1.0
+
+.EXAMPLE
+    npm run release:verify -- -Setup C:\path\to\Folio_1.1.0_x64-setup.exe
 #>
 
 param(
