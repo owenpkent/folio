@@ -7,12 +7,12 @@
     A release build can succeed and still be unsigned, in whole or in part:
     scripts/sign-windows.ps1 skips when the certificate is not in the store,
     and NSIS ignores a signing failure on the uninstaller. Nothing in the
-    build notices. This script does. Nothing runs it for you: it is a step in
-    docs/release-checklist.md, once after the build and once on the installer
-    downloaded back from the draft release.
+    build notices. This script does. scripts/release-set.mjs runs it on the
+    staged installer before it writes the update manifest, and again on the
+    installer downloaded back from the draft release.
 
-    It vouches for the one file it is pointed at. It does not check the
-    updater signature (.sig), and it cannot know which file gets uploaded.
+    It vouches for the one file it is pointed at. The updater signature
+    (.sig) is checked by scripts/release-set.mjs, not here.
 
     It checks three files: the installer, and the folio.exe and uninstall.exe
     packed inside it. Each must carry a valid Authenticode signature from the
@@ -22,6 +22,9 @@
     The two packed files are extracted with 7-Zip into a directory created
     for this run and removed afterwards, so a file left over from an earlier
     check can never be the one that is verified.
+
+    7-Zip runs under a time limit and is stopped if it overruns, so a stalled
+    extraction ends in a failure and not a hang.
 
     Exit code 0 means all three are signed. Anything else means do not publish.
 
@@ -33,6 +36,17 @@
     Verify this installer file instead. Use it on the installer downloaded
     back from the draft release: that is the file users will get.
 
+.PARAMETER ExpectVersion
+    Also require the installer and the folio.exe inside it to carry this
+    product version, which catches an installer built before the version
+    bump and renamed. Defaults to -Version when that is given.
+
+.PARAMETER SevenZip
+    Path to 7z.exe. Default: the one on PATH, else the one under Program Files.
+
+.PARAMETER TimeoutSeconds
+    How long the extraction may take. Default 120; it normally takes one.
+
 .EXAMPLE
     npm run release:verify -- -Version 1.1.0
 
@@ -42,7 +56,10 @@
 
 param(
     [string]$Version,
-    [string]$Setup
+    [string]$Setup,
+    [string]$ExpectVersion,
+    [string]$SevenZip,
+    [ValidateRange(1, 3600)][int]$TimeoutSeconds = 120
 )
 
 $ErrorActionPreference = 'Stop'
@@ -63,6 +80,11 @@ if (-not $Setup) {
         exit 2
     }
     $Setup = Join-Path $repo "src-tauri\target\release\bundle\nsis\Folio_${Version}_x64-setup.exe"
+    if (-not $ExpectVersion) { $ExpectVersion = $Version }
+}
+if ($ExpectVersion -and $ExpectVersion -notmatch '^\d+\.\d+\.\d+$') {
+    Write-Host 'Usage: -ExpectVersion takes a version like 1.2.3'
+    exit 2
 }
 if (-not (Test-Path -LiteralPath $Setup -PathType Leaf)) {
     Write-Host "[verify-release] FAILED: installer not found: $Setup"
@@ -78,9 +100,18 @@ if ($Thumbprint -notmatch '^[0-9a-fA-F]{40}$') {
     exit 1
 }
 
-$sevenZip = $null
-$onPath = Get-Command 7z.exe -ErrorAction SilentlyContinue
-if ($onPath) { $sevenZip = $onPath.Source }
+# PowerShell variable names ignore case: $sevenZip below is the -SevenZip
+# parameter, already set when the caller passed one.
+if ($SevenZip) {
+    if (-not (Test-Path -LiteralPath $SevenZip -PathType Leaf)) {
+        Write-Host "[verify-release] FAILED: -SevenZip not found: $SevenZip"
+        exit 1
+    }
+    $sevenZip = (Resolve-Path -LiteralPath $SevenZip).Path
+} else {
+    $onPath = Get-Command 7z.exe -ErrorAction SilentlyContinue
+    if ($onPath) { $sevenZip = $onPath.Source }
+}
 if (-not $sevenZip) {
     foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
         if (-not $root) { continue }
@@ -116,27 +147,60 @@ function Test-Signed([string]$Label, [string]$File) {
     }
 }
 
+function Test-ProductVersion([string]$Label, [string]$File) {
+    if (-not $ExpectVersion) { return }
+    $found = (Get-Item -LiteralPath $File).VersionInfo.ProductVersion
+    if ($found -ne $ExpectVersion) {
+        $script:failures++
+        Write-Host ("[verify-release] FAIL {0}: product version is '{1}', expected {2}" -f $Label, $found, $ExpectVersion)
+    }
+}
+
+# Run 7-Zip and wait at most $TimeoutSeconds. Returns its exit code, or
+# $null when it had to be stopped. Only the process started here is
+# stopped (with anything it started), by its id.
+function Invoke-Extraction([string[]]$Names, [string]$LogFile) {
+    # No path here can contain a double quote (Windows forbids it in names),
+    # and none ends in a backslash, so plain quoting is enough.
+    $arguments = @('e', "`"$Setup`"", "`"-o$work`"") + $Names + @('-y')
+    $process = Start-Process -FilePath $sevenZip -ArgumentList $arguments -NoNewWindow -PassThru `
+        -RedirectStandardOutput $LogFile -RedirectStandardError "$LogFile.err"
+    $null = $process.Handle   # without this, ExitCode stays empty in Windows PowerShell
+    if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+        & taskkill.exe /PID $process.Id /T /F 2>&1 | Out-Null
+        $null = $process.WaitForExit(5000)
+        return $null
+    }
+    $process.WaitForExit()   # lets the redirected output finish
+    return $process.ExitCode
+}
+
 # A directory nobody else has written to: created here, under a random name.
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ('folio-verify-' + [System.Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     Test-Signed 'installer' $Setup
+    Test-ProductVersion 'installer' $Setup
 
     $packed = @('folio.exe', 'uninstall.exe')
-    # 'Stop' would turn anything 7-Zip writes to stderr into an exception in
-    # Windows PowerShell; its exit code is what counts.
-    $ErrorActionPreference = 'Continue'
-    $log = & $sevenZip e $Setup "-o$work" @packed -y 2>&1 | Out-String
-    $ErrorActionPreference = 'Stop'
-    if ($LASTEXITCODE -ne 0) {
+    # The log sits beside the work directory, not in it: 7-Zip writes there.
+    $logFile = "$work.log"
+    $exitCode = Invoke-Extraction $packed $logFile
+    if ($null -eq $exitCode) {
         $failures++
-        Write-Host "[verify-release] FAIL extraction: 7-Zip exit $LASTEXITCODE"
-        Write-Host $log.Trim()
+        Write-Host "[verify-release] FAIL extraction: 7-Zip did not finish in $TimeoutSeconds seconds and was stopped"
+    } elseif ($exitCode -ne 0) {
+        $failures++
+        Write-Host "[verify-release] FAIL extraction: 7-Zip exit $exitCode"
+        foreach ($part in @($logFile, "$logFile.err")) {
+            if (Test-Path -LiteralPath $part) { Write-Host ((Get-Content -LiteralPath $part -Raw) + '').Trim() }
+        }
     }
     foreach ($name in $packed) {
         $file = Join-Path $work $name
         if (Test-Path -LiteralPath $file -PathType Leaf) {
             Test-Signed "$name (inside the installer)" $file
+            if ($name -eq 'folio.exe') { Test-ProductVersion "$name (inside the installer)" $file }
         } else {
             $failures++
             Write-Host "[verify-release] FAIL $name (inside the installer): not found in the installer"
@@ -144,6 +208,7 @@ try {
     }
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath "$work.log", "$work.log.err" -Force -ErrorAction SilentlyContinue
 }
 
 if ($failures -gt 0) {

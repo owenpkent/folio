@@ -14,7 +14,7 @@ npm run test           # unit tests (Vitest), single run
 npm run test:watch     # unit tests in watch mode
 npm run test:coverage  # unit tests with a V8 coverage report
 npm run test:fuzz      # property tests at a high iteration count
-npm run test:sign-script  # the Windows signing script's decisions (Windows only, no token needed)
+npm run test:sign-script  # the Windows signing and verify scripts' decisions (Windows only, no token needed)
 npm run test:e2e       # end-to-end tests (Playwright), against the dev server
 npm run test:e2e:preview  # the same suite against a production build
 ```

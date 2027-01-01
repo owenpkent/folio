@@ -166,6 +166,8 @@ export default defineConfig({
       'scripts/corpus/baseline.test.ts',
       // The build's own checks (see scripts/vite/singleCopyGuard.ts).
       'scripts/vite/*.test.ts',
+      // The release tooling: staging, the updater signature, the upload.
+      'scripts/release/*.test.mjs',
       // Checks the Jazzer.js harness's static inputs (the fuzzer itself runs
       // nightly, never on a pull request).
       'fuzz/*.test.mjs',

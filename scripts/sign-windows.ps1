@@ -42,7 +42,8 @@
     through a bare NSIS `!uninstfinalize`, and NSIS ignores that command's
     result. So an uninstaller that could not be signed still gets packed, and
     the installer around it is then signed normally. The check for that is
-    scripts/verify-release.ps1, a manual step in docs/release-checklist.md.
+    scripts/verify-release.ps1, which scripts/release-set.mjs runs on the
+    staged installer before it will write an update manifest.
 
 .PARAMETER Path
     Absolute path to the file Tauri wants signed. Tauri substitutes %1 in
@@ -192,7 +193,7 @@ if ($ext -eq '.tmp') {
         $signable = (Get-ImageKind -File $Path) -eq 'executable'
     } catch {
         Write-Host "[sign-windows] FAILED: could not read $Path to tell whether it is the uninstaller: $($_.Exception.GetBaseException().Message.Trim())"
-        Write-Host "[sign-windows] If this was the uninstaller it is unsigned. NSIS does not stop for that; run scripts/verify-release.ps1 to check."
+        Write-Host "[sign-windows] If this was the uninstaller it is unsigned. NSIS does not stop for that; staging the release (scripts/verify-release.ps1) will."
         exit 1
     }
 }
