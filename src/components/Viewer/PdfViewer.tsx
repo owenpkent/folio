@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
 import { announce } from '@/a11y/announcer';
 import { getEngine } from '@/core/pdf';
@@ -6,8 +6,9 @@ import { primePageSizeEstimate, subscribePageSizes } from '@/core/pdf/pageSizes'
 import { NATIVE_CONTEXT_MENU_TARGETS, useContextMenu } from '@/features/contextmenu';
 import { AddressHint, copyTargetAt, useTrackAddressHover } from '@/features/links';
 import { watchDevicePixelRatio } from '@/hooks/watchDevicePixelRatio';
+import { getPageScale, syncFitScale } from '@/state/pageScale';
 import { focusViewer, setViewerElement } from '@/state/viewerElement';
-import { describeAutoScrollSpeed, MAX_SCALE, MIN_SCALE, useViewerStore } from '@/state/viewerStore';
+import { describeAutoScrollSpeed, useViewerStore } from '@/state/viewerStore';
 import { useDocumentStore } from '@/state/documentStore';
 
 import { EmptyState } from './EmptyState';
@@ -25,6 +26,30 @@ function announceSpeed(): void {
 // for a moment after the animation itself has stopped.
 const RE_AIM_WINDOW_MS = 4000;
 
+/**
+ * Keeps the store's `scale` at the current page's while a fit mode is on, so
+ * the zoom readout and the zoom steps speak for the page being read.
+ *
+ * A component of its own so that following the reader from page to page
+ * re-renders this and not the viewer, whose render walks every page in the
+ * document. An effect rather than a store listener: the listener would set the
+ * scale from inside the set that moved the page, and everything subscribed
+ * after it would then see the page and the zoom change as one step.
+ */
+function FitScaleSync() {
+  const fitMode = useViewerStore((s) => s.fitMode);
+  const fitBox = useViewerStore((s) => s.fitBox);
+  const currentPage = useViewerStore((s) => s.currentPage);
+
+  useEffect(() => {
+    syncFitScale();
+  }, [fitMode, fitBox, currentPage]);
+  // The current page's true size can land after it became current.
+  useEffect(() => subscribePageSizes(syncFitScale), []);
+
+  return null;
+}
+
 /** The scrollable document surface: fit/zoom, lazy pages, current-page tracking. */
 export function PdfViewer() {
   const status = useDocumentStore((s) => s.status);
@@ -37,7 +62,6 @@ export function PdfViewer() {
 
   const numPages = useViewerStore((s) => s.numPages);
   const scale = useViewerStore((s) => s.scale);
-  const fitMode = useViewerStore((s) => s.fitMode);
   const handMode = useViewerStore((s) => s.handMode);
   const autoScroll = useViewerStore((s) => s.autoScroll);
   const openContextMenu = useContextMenu((s) => s.openMenu);
@@ -47,34 +71,25 @@ export function PdfViewer() {
   const addressHover = useTrackAddressHover(scale, !handMode);
 
   const containerRef = useRef<HTMLDivElement>(null);
-  const naturalRef = useRef<{ width: number; height: number } | null>(null);
   const panRef = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   // Bumped on every right-click so a slow address resolve landing after a
   // second right-click has already opened the menu somewhere else cannot fill
   // in a target that belongs to the older position.
   const contextMenuGeneration = useRef(0);
 
-  const recomputeFit = useCallback(() => {
+  // The room a page has to fit into: the scroller's content box. Published to
+  // the store because every page works out its own fit scale from it.
+  const measureFitBox = useCallback(() => {
     const container = containerRef.current;
-    const natural = naturalRef.current;
-    if (!container || !natural) return;
-    if (useViewerStore.getState().fitMode === 'custom') return;
-
+    if (!container) return;
     const style = getComputedStyle(container);
-    const padX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
-    const padY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
-    const availWidth = container.clientWidth - padX;
-    const availHeight = container.clientHeight - padY;
-
-    const mode = useViewerStore.getState().fitMode;
-    let next = 1;
-    if (mode === 'width') next = availWidth / natural.width;
-    else if (mode === 'page')
-      next = Math.min(availWidth / natural.width, availHeight / natural.height);
-
-    next = Math.max(MIN_SCALE, Math.min(MAX_SCALE, next));
-    // Set scale directly so we don't flip fitMode back to "custom".
-    useViewerStore.setState({ scale: next });
+    const px = (value: string) => parseFloat(value) || 0;
+    const padX = px(style.paddingLeft) + px(style.paddingRight);
+    const padY = px(style.paddingTop) + px(style.paddingBottom);
+    useViewerStore.getState().setFitBox({
+      width: container.clientWidth - padX,
+      height: container.clientHeight - padY,
+    });
   }, []);
 
   // Publish the scroller so commands can scroll and focus it. Runs on every
@@ -93,38 +108,41 @@ export function PdfViewer() {
 
   // Grab the natural (100%) size of page 1 when a document loads.
   useEffect(() => {
-    naturalRef.current = null;
     if (status !== 'ready') return;
     let cancelled = false;
     getEngine()
       .getPageDimensions(1, 1)
       .then((d) => {
         if (cancelled) return;
-        naturalRef.current = d;
         // Page 1's size doubles as the layout estimate for every page not yet
         // measured, so the scrollbar is honest from the first frame without
-        // measuring the whole document.
+        // measuring the whole document. Each page's fit scale is worked out
+        // from its own size (this one until it is measured), in pageScale.ts.
         primePageSizeEstimate(d);
-        recomputeFit();
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [status, fingerprint, docVersion, recomputeFit]);
+  }, [status, fingerprint, docVersion]);
 
-  // Recompute the fit scale when the fit mode changes or the container resizes.
-  useEffect(() => {
-    recomputeFit();
-  }, [fitMode, recomputeFit]);
-
-  useEffect(() => {
+  // Measure the fit box when the scroller appears and whenever it resizes.
+  // Keyed on `status` for the same reason as the effects around it: the
+  // scroller only exists outside the empty state, so an observer attached once
+  // on mount never saw it in a session that started with no document open.
+  // A layout effect, so the first measure lands before the pages paint at a
+  // scale that is about to change.
+  useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container) return;
-    const observer = new ResizeObserver(() => recomputeFit());
+    measureFitBox();
+    const observer = new ResizeObserver(() => measureFitBox());
     observer.observe(container);
-    return () => observer.disconnect();
-  }, [recomputeFit]);
+    return () => {
+      observer.disconnect();
+      useViewerStore.getState().setFitBox(null);
+    };
+  }, [status, measureFitBox]);
 
   // Track the current page from scroll position. Uses viewport-relative rects
   // (so it does not depend on offsetParent) and a capture-phase scroll listener
@@ -445,7 +463,7 @@ export function PdfViewer() {
     const cssX = e.clientX - box.left;
     const cssY = e.clientY - box.top;
     const mine = (contextMenuGeneration.current += 1);
-    void copyTargetAt(pageNumber, cssX, cssY, scale).then(
+    void copyTargetAt(pageNumber, cssX, cssY, getPageScale(pageNumber)).then(
       (hit) => {
         if (mine === contextMenuGeneration.current) setContextMenuTarget(hit?.target ?? null);
       },
@@ -488,9 +506,10 @@ export function PdfViewer() {
       tabIndex={0}
     >
       {status === 'loading' && <div className="folio-viewer-message">Opening document…</div>}
+      <FitScaleSync />
       <div className="folio-pages">
         {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNumber) => (
-          <Page key={`${fingerprint}-${pageNumber}`} pageNumber={pageNumber} scale={scale} />
+          <Page key={`${fingerprint}-${pageNumber}`} pageNumber={pageNumber} />
         ))}
         <AddressHint />
       </div>

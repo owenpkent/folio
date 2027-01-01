@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 
+import { getPageScale } from '@/state/pageScale';
+
 import { copyTargetAt } from './copyTarget';
 import { useAddressHover } from './store';
 
@@ -46,6 +48,10 @@ function overHint(x: number, y: number): boolean {
  * the hand cursor is honest. Folio only offers to copy, from the context menu,
  * so a pointer cursor would promise a click that does nothing. The highlight is
  * the affordance instead.
+ *
+ * `scale` is only the signal that the zoom moved, which drops the hint. The
+ * lookup itself asks for the scale of the page under the pointer, since in a
+ * fit mode each page has its own.
  */
 export function useTrackAddressHover(scale: number, enabled: boolean) {
   const pending = useRef<Sample | null>(null);
@@ -85,7 +91,7 @@ export function useTrackAddressHover(scale: number, enabled: boolean) {
     const cssY = next.clientY - pageBox.top;
 
     const mine = (generation.current += 1);
-    void copyTargetAt(pageNumber, cssX, cssY, scale).then((hit) => {
+    void copyTargetAt(pageNumber, cssX, cssY, getPageScale(pageNumber)).then((hit) => {
       if (mine !== generation.current) return;
       if (!hit) {
         if (!inKeepAliveZone) clear();
@@ -115,7 +121,7 @@ export function useTrackAddressHover(scale: number, enabled: boolean) {
         flipY: hit.region.y > 0.5,
       });
     });
-  }, [scale, clear, show]);
+  }, [clear, show]);
 
   const onPointerMove = useCallback(
     (event: React.PointerEvent<HTMLElement>) => {

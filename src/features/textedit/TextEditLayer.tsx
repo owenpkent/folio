@@ -17,7 +17,7 @@ import {
 } from '@/state/documentMutationStore';
 import { useDocumentStore } from '@/state/documentStore';
 import { formWidgetAt } from '@/state/formsLayer';
-import { useViewerStore } from '@/state/viewerStore';
+import { usePageScale } from '@/state/pageScale';
 
 import { matchRunToItem } from './contentStream';
 import { getLocatedRuns } from './locateCache';
@@ -54,7 +54,7 @@ const rgbCss = (c: RunColor) =>
 export function TextEditLayer({ pageNumber }: { pageNumber: number }) {
   const active = useTextEditStore((s) => s.active);
   const session = useTextEditStore((s) => s.session);
-  const scale = useViewerStore((s) => s.scale);
+  const scale = usePageScale(pageNumber);
   // Some OTHER feature is mid-flight rewriting the document; starting a new
   // edit session on top of that is exactly the collision documentMutationStore
   // exists to prevent, so the catcher that opens one goes inert until it

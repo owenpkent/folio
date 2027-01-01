@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, type PointerEvent } from 'react';
 
 import { useNudgeKeys } from '@/a11y/useNudgeKeys';
 import { Icon } from '@/components/common';
-import { useViewerStore } from '@/state/viewerStore';
+import { usePageScale } from '@/state/pageScale';
 
 import { useEditStore } from './store';
 import {
@@ -115,7 +115,7 @@ function positionStyle(rect: { x: number; y: number; width: number; height: numb
 }
 
 function TextItem({ item }: { item: TextEdit }) {
-  const scale = useViewerStore((s) => s.scale);
+  const scale = usePageScale(item.pageNumber);
   const selectedId = useEditStore((s) => s.selectedId);
   const focusId = useEditStore((s) => s.focusId);
   const select = useEditStore((s) => s.select);

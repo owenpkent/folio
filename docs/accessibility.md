@@ -315,7 +315,7 @@ This is implemented at the token/CSS level so it applies uniformly, including to
 ## Zoom and reflow
 
 - **Zoom** from a small fit-page view up to high magnification, via `view.zoomIn`/`view.zoomOut`, `view.zoomReset` (100%), and fit modes. `view.zoomIn`/`view.zoomOut` snap to a fixed set of preset levels (25/50/75/100/125/150/200/300/400/600/800%) rather than an arbitrary step, so the readout always lands on a predictable, announced value; fit-width and fit-page still compute an exact scale for the viewport.
-- **Fit width** keeps the page column at the viewport width so horizontal scrolling is not required at typical reading zoom, which supports the WCAG reflow expectation for content.
+- **Fit width** keeps the page column at the viewport width so horizontal scrolling is not required at typical reading zoom, which supports the WCAG reflow expectation for content. The fit is worked out per page, so this holds in a document with mixed page sizes too: a landscape sheet among portrait pages is scaled to the viewport width like its neighbours instead of overflowing it. The toolbar readout and the zoom announcement report the current page's zoom.
 - **OS/browser text scaling** and **application zoom** stack: the surrounding UI uses relative units so it remains usable when the platform text size is increased.
 - Zoom level is announced (`Zoom 150 percent`) and shown as a live `150%` readout in the toolbar so it is perceivable without relying on the visual size change alone.
 

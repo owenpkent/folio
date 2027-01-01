@@ -84,7 +84,7 @@ const RECT = { x: 0.1, y: 0.1, width: 0.3, height: 0.1 };
 function renderPage() {
   return render(
     <div className="folio-viewer">
-      <Page pageNumber={PAGE} scale={1} />
+      <Page pageNumber={PAGE} />
     </div>,
   );
 }

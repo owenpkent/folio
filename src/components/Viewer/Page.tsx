@@ -15,12 +15,12 @@ import { SignatureLayer } from '@/features/signatures';
 import { TextEditLayer, useTextEditStore } from '@/features/textedit';
 import { pluginHost } from '@/plugins';
 import { useDocumentStore } from '@/state/documentStore';
+import { usePageScale } from '@/state/pageScale';
 import { useViewerStore } from '@/state/viewerStore';
 import { DARK_SCHEME_TINT, useThemeStore } from '@/theme/themeStore';
 
 interface PageProps {
   pageNumber: number;
-  scale: number;
 }
 
 /**
@@ -28,7 +28,10 @@ interface PageProps {
  * then rasterises the canvas once it scrolls near the viewport. The text layer
  * is built earlier, on a wider ring, so a screen reader never meets it empty.
  */
-export const Page = memo(function Page({ pageNumber, scale }: PageProps) {
+export const Page = memo(function Page({ pageNumber }: PageProps) {
+  // This page's own scale: the document's at a custom zoom, its own fit in a
+  // fit mode (see pageScale.ts).
+  const scale = usePageScale(pageNumber);
   const docVersion = useDocumentStore((s) => s.docVersion);
   const renderNonce = useViewerStore((s) => s.renderNonce);
   const dark = useThemeStore((s) => s.resolvedTheme === 'dark');
