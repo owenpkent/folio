@@ -6,8 +6,21 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Fit width and fit page work page by page.** Both used to size every page
+  from page 1, so in a document with mixed page sizes a wider page (a
+  landscape sheet among portrait ones) ran off the side behind a horizontal
+  scrollbar, and a narrower one sat small in the middle. Each page now fits
+  the window on its own. The zoom readout shows the page you are on, and
+  zooming in or out starts from that and puts every page back on one scale.
+  A document whose pages are all one size looks exactly as before.
+
 ### Fixed
 
+- **Fit width follows the window after opening from the start screen.** In a
+  session that started with no document open, resizing the window or the
+  sidebar did not refit the page until the fit mode was chosen again.
 - **The uninstaller is signed.** `uninstall.exe` shipped without a signature
   through 1.1.0, so Windows showed no verified publisher for it. It now carries
   the same OK Studio Inc. signature as the installer and the app.

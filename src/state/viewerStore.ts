@@ -5,12 +5,24 @@ import { isNarrowViewport } from '@/theme/breakpoints';
 export type FitMode = 'custom' | 'width' | 'page';
 /** Every FitMode, for validating a value read back from storage. */
 export const FIT_MODES: readonly FitMode[] = ['custom', 'width', 'page'];
+/** The room a page has to fit into: the viewer's content box, in CSS pixels. */
+export interface FitBox {
+  width: number;
+  height: number;
+}
 type SidebarTab = 'thumbnails' | 'outline' | 'annotations' | (string & {});
 
 interface ViewerState {
-  /** Current render scale (1 = 100%). */
+  /**
+   * The zoom (1 = 100%). At a custom zoom every page is drawn at it. In a fit
+   * mode each page has its own scale (see pageScale.ts) and this is the
+   * current page's, which is what the readout shows and the zoom steps leave
+   * from.
+   */
   scale: number;
   fitMode: FitMode;
+  /** Measured by the viewer while it is on screen; null when it is not. */
+  fitBox: FitBox | null;
   /** 1-based page currently in view. */
   currentPage: number;
   numPages: number;
@@ -46,6 +58,7 @@ interface ViewerState {
   zoomOut(): void;
   resetZoom(): void;
   setFitMode(mode: FitMode): void;
+  setFitBox(box: FitBox | null): void;
   setNumPages(n: number): void;
   setCurrentPage(n: number): void;
   goToPage(n: number): void;
@@ -119,6 +132,7 @@ export const DEFAULT_FIT_MODE: FitMode = 'width';
 export const useViewerStore = create<ViewerState>((set, get) => ({
   scale: DEFAULT_SCALE,
   fitMode: DEFAULT_FIT_MODE,
+  fitBox: null,
   currentPage: 1,
   numPages: 0,
   // Phone-narrow windows start with the drawer closed: there it overlays the
@@ -155,6 +169,14 @@ export const useViewerStore = create<ViewerState>((set, get) => ({
   },
   resetZoom: () => set({ scale: 1, fitMode: 'custom' }),
   setFitMode: (fitMode) => set({ fitMode }),
+  // Same size in, same object kept: a resize observer reports far more often
+  // than the box changes, and every page's fit scale is keyed on this.
+  setFitBox: (box) => {
+    const current = get().fitBox;
+    if (box === current) return;
+    if (box && current && box.width === current.width && box.height === current.height) return;
+    set({ fitBox: box });
+  },
   setNumPages: (numPages) => set({ numPages }),
   setCurrentPage: (currentPage) => set({ currentPage }),
   goToPage: (n) => {

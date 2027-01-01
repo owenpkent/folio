@@ -19,6 +19,7 @@ import {
 } from '@/state/documentMutationStore';
 import { useDocumentStore } from '@/state/documentStore';
 import { formWidgetAt } from '@/state/formsLayer';
+import { usePageScale } from '@/state/pageScale';
 import { useViewerStore } from '@/state/viewerStore';
 
 import { getLocatedImages } from './locateCache';
@@ -152,7 +153,7 @@ export function ImageEditLayer({ pageNumber }: { pageNumber: number }) {
   const active = useImageEditStore((s) => s.active);
   const selected = useImageEditStore((s) => s.selected);
   const select = useImageEditStore((s) => s.select);
-  const scale = useViewerStore((s) => s.scale);
+  const scale = usePageScale(pageNumber);
   const currentPage = useViewerStore((s) => s.currentPage);
   const docVersion = useDocumentStore((s) => s.docVersion);
   // Some OTHER feature is mid-flight rewriting the document; selecting an
